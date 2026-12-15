@@ -1,4 +1,4 @@
-"""Tests for plant topology: piping edges, cross-sheet reach, chambers, roles, positions, and open ends."""
+"""Tests for plant topology (piping, reach, roles, instruments, trips, sheet text) and valve states."""
 
 from pathlib import Path
 
@@ -7,6 +7,7 @@ from pydexpi.loaders.xml_serializer import DexpiXmlSerializer
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
 
 from pidskill.plant import load_plant
+from pidskill.states import fail_code, is_closed, lock_code, secured_open, valve_state
 from pidskill.topology import OpenEnd, PlantTopology
 
 DEMO = Path(__file__).parent / "fixtures" / "demo_plant"
@@ -87,6 +88,7 @@ def test_pipe_edges_carry_line_data(plant, topo):
         ("valve", {"V-101", "CV-101", "FV-101", "PSV-101", "V-201", "V-202"}, {"V-201", "V-202"}),
         ("isolation_valve", {"V-101", "FV-101", "V-201", "V-202"}, {"V-201", "V-202"}),
         ("check_valve", {"CV-101"}, set()),
+        ("control_valve", {"FV-101"}, set()),
         ("BallValve", {"V-201", "V-202"}, {"V-201", "V-202"}),
     ],
 )
@@ -108,9 +110,9 @@ def test_list_by_type_off_page_and_roles(plant, topo):
     assert topo.list_by_type("nozzle", sheet_id="S1")  # nozzles only on an explicit class query
     assert not any(isinstance(r.obj, pc.Nozzle) for r in topo.list_by_type("piping"))
 
-    # Actuation is indexed later: a valve has its class roles only, memoized per item
+    # Its actuating system makes FV-101 a control valve; roles are memoized per item
     fv = plant.resolve_one("FV-101")
-    assert topo.roles(fv) == {"piping", "valve", "isolation_valve"}
+    assert topo.roles(fv) == {"piping", "valve", "isolation_valve", "control_valve"}
     assert topo.roles(fv) is topo.roles(fv)
 
 
@@ -161,3 +163,81 @@ def test_open_ended_pipe_and_duplicate_tags(tmp_path: Path):
     assert hits[1].via == () and hits[1].line_numbers == ("L-OPEN",)
     assert topo.item_segment["S1:BV2"][0].key == "SEG1"
     assert all(e.fluid == "CW" for e in topo.pipe_edges)
+
+
+def test_instrumentation_and_actuation(plant, topo):
+    licsa = topo.instruments["S1:PIF101"]
+    assert (licsa.ref.tag, licsa.loop_number) == ("LICSA-101", "101")
+    assert [r.tag for r in licsa.sensors] == ["LT-101"]
+    assert [(r.tag, nz) for r, nz in licsa.senses] == [("T-101", "N3")]
+    assert [(r.tag, fail) for r, fail in licsa.actuates] == [("FV-101", "FailClose")]
+    assert [(r.tag, port) for r, port, _ in licsa.signals_to] == [("FV-101", "StatusLowLowPort")]
+    assert topo.instruments["S2:PIF201"].senses[0][0].tag == "E-201"
+
+    act = topo.actuated_valves["S1:FV101"]
+    assert (act.system.tag, act.fail_action) == ("AS-101", "FailClose")
+    assert [r.tag for r in act.controlled_by] == ["LICSA-101"]
+    assert topo.modulating_valves == {"S1:FV101"}  # driven by a controller (LIC)
+
+    for tag in ("T-101", "FV-101", "LT-101"):
+        assert [r.tag for r in topo.instruments_for(plant.resolve_one(tag))] == ["LICSA-101"], tag
+    assert topo.instruments_for(plant.resolve_one("P-101")) == []
+
+
+def test_trips(topo):
+    trips = {t.tag: t for t in topo.trips()}
+    assert set(trips) == {"LICSA-101", "I-101: Low-Low Level Trip"}
+    licsa = trips["LICSA-101"]
+    assert (licsa.source, licsa.loop, licsa.safety_class, licsa.location) == (
+        "dexpi",
+        "101",
+        "SIL 2",
+        "CentralLocation",
+    )
+    assert (licsa.senses, licsa.actuates) == (("T-101.N3",), ("FV-101 (FailClose)",))
+    il = trips["I-101: Low-Low Level Trip"]
+    assert (il.source, il.ref, il.safety_class, il.active_in_hand) == ("overlay", None, "SIL 2", True)
+    assert (il.senses, il.actuates, il.setpoint) == (("LICSA-101 (LL)",), ("FV-101 -> close",), "10% level")
+
+
+def test_native_notes_and_text_search(plant, topo):
+    for sheet in ("s1", "PID-001"):  # sheet id or drawing number, any case
+        [note] = [b for b in topo.search_text(["flooded"], sheet_id=sheet) if b.kind == "note"]
+        assert note.text == "Note 1: Pump P-101 requires flooded suction from T-101."
+        assert {r.tag for r in note.refs} == {"P-101", "T-101"}
+        assert note.position is not None  # from the note's own drawing
+    assert topo.search_text(["flooded"], sheet_id="S2") == []
+
+    [note2] = [b for b in topo.notes_for_item["S1:PSV101"] if b.kind == "note"]
+    assert note2.text == "Note 2: All relief valves discharge to a safe location."
+    # Drawn labels belong to the item they are drawn for; a note's own drawing is not repeated as a label
+    assert any(b.text == "SET 9.5 barg" for b in topo.notes_for_item["S1:PSV101"])
+    assert [b.kind for b in topo.search_text(["relief", "safe"])] == ["note"]
+
+
+def test_plant_areas_reading_order_and_find(plant, topo):
+    [area] = topo.plant_areas()
+    assert (area.ref.key, area.name, [m.tag for m in area.members]) == ("S1:Z1", "Z-1: Tank Bund", ["T-101"])
+
+    order = [r.tag for r in topo.reading_order("PID-001")]
+    assert order == ["LT-101", "LICSA-101", "PSV-101", "T-101", "V-101", "P-101", "CV-101", "FV-101", "OPC-1"]
+
+    assert {r.tag for r in topo.find_by_words("flooded suction")} == {"P-101", "T-101"}
+    assert {r.tag for r in topo.find_by_words("ball valve")} == {"V-201", "V-202"}
+    assert topo.find_by_words("  ") == []
+
+
+@pytest.mark.parametrize(
+    ("tag", "state", "fail", "lock", "closed", "secured"),
+    [
+        ("V-101", "NO", None, None, False, False),
+        ("FV-101", "FC", "FC", None, False, False),
+        ("V-202", "NO, CSO", None, "CSO", False, True),
+        ("CV-101", "", None, None, False, False),
+    ],
+)
+def test_valve_states(plant, topo, tag, state, fail, lock, closed, secured):
+    ref = plant.resolve_one(tag)
+    assert valve_state(topo, ref) == state
+    assert (fail_code(topo, ref), lock_code(topo, ref)) == (fail, lock)
+    assert (is_closed(topo, ref), secured_open(topo, ref)) == (closed, secured)
