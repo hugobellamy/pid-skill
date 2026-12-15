@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from enum import Enum
 from pathlib import Path
 
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
+from pydexpi.pydexpi_classes.pydexpi_classes import PhysicalQuantity, PyDexpiBaseModel
+from pydexpi.toolkits import base_model_utils as bmu
 from pydexpi.toolkits.display_name import humanize_class_name
 
-from pidskill.plant import ItemRef, Plant
+from pidskill.neighbours import VENT_DRAIN, describe, first_tagged, flow_side, short_class
+from pidskill.plant import AmbiguousReferenceError, ItemRef, Plant, PlantLookupError
 from pidskill.roles import KNOWN_ROLES, held_class
 from pidskill.states import valve_state
-from pidskill.topology import PlantTopology
-from pidskill.values import fmt_quantity, mls_text, object_tag
+from pidskill.topology import OpenEnd, PipeEdge, PlantTopology, ReachHit
+from pidskill.values import clean_value, fmt_quantity, mls_text, object_tag
 
 _OFF_PAGE = (pc.PipeOffPageConnector, pc.SignalOffPageConnector)
 _HIDDEN = (pc.Nozzle, pc.PipingNode, pc.Chamber)
@@ -234,3 +238,412 @@ def format_list(topo: PlantTopology, type_name: str | None, sheet_id: str | None
         wrong = sum(1 for line in lines if "WRONG SHEET" in line)
         lines.append(f"Off-page references naming a sheet other than the continuation's: {wrong}")
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------------------------------------
+# about / brief
+# ----------------------------------------------------------------------------------------------------------
+
+MAX_REACH = 5  # reach hits `about` shows (equipment and relief first); `--reach` shows up to MAX_REACH_FULL
+MAX_REACH_FULL = 40
+MAX_VIA = 8
+
+# Data attributes printed elsewhere (tag parts, description, connector text, instrument function fields).
+_SKIP_ATTRS = frozenset(
+    {
+        "id",
+        "tagName",
+        "tagNamePrefix",
+        "tagNameSequenceNumber",
+        "tagNameSuffix",
+        "subTagName",
+        "pipingComponentName",
+        "pipingComponentNumber",
+        "equipmentDescription",
+        "pipeConnectorNumber",
+        "pipeConnectorDescription",
+        "signalConnectorNumber",
+        "signalConnectorDescription",
+        "processInstrumentationFunctionCategory",
+        "processInstrumentationFunctions",
+        "processInstrumentationFunctionNumber",
+        "positionNumber",
+    }
+)
+
+
+def _short(topo: PlantTopology, r: ItemRef) -> str:
+    """`S2:V-201` (sheet-qualified in a multi-sheet plant), or its key when untagged."""
+    if not r.tag:
+        return r.key
+    return f"{r.sheet_id}:{r.tag}" if r.multi_sheet else r.tag
+
+
+def _attributes(obj: PyDexpiBaseModel) -> list[str]:
+    """`name=value` for each DEXPI data attribute set, without an enum's default `No...` value."""
+    pairs: list[str] = []
+    for name, raw in bmu.get_data_attributes(obj).items():
+        if name in _SKIP_ATTRS:
+            continue
+        if isinstance(raw, Enum) and re.match(r"Non?[A-Z]", str(raw.value)):
+            continue  # NoFailAction, NonGmpRelevantFunction: noise
+        val = clean_value(raw)
+        if val is None:
+            continue
+        if isinstance(val, PhysicalQuantity):
+            text = fmt_quantity(val)
+        elif isinstance(val, pc.MultiLanguageString):
+            text = mls_text(val)
+        elif isinstance(val, Enum):
+            text = str(val.value)
+        else:
+            text = str(val)
+        if text:
+            pairs.append(f"{name}={text}")
+    return pairs
+
+
+def _chambers(obj: PyDexpiBaseModel) -> list[str]:
+    """One line per chamber: function and design limits."""
+    lines: list[str] = []
+    for ch in getattr(obj, "chambers", None) or []:
+        parts: list[str] = []
+        if (fn := clean_value(getattr(ch, "chamberFunction", None))) is not None:
+            parts.append(str(getattr(fn, "value", fn)))
+        for label, lo, hi in (
+            ("Pdes", "lowerLimitDesignPressure", "upperLimitDesignPressure"),
+            ("Tdes", "lowerLimitDesignTemperature", "upperLimitDesignTemperature"),
+        ):
+            a, b = fmt_quantity(getattr(ch, lo, None)), fmt_quantity(getattr(ch, hi, None))
+            if a or b:
+                parts.append(f"{label}={a or '?'}..{b or '?'}")
+        if mat := clean_value(getattr(ch, "materialOfConstructionCode", None)):
+            parts.append(f"mat={mat}")
+        name = clean_value(getattr(ch, "subTagName", None)) or ch.id
+        lines.append(f"  chamber {name}: {', '.join(parts) or '(no data)'}")
+    return lines
+
+
+def _override_bits(plant: Plant, ref: ItemRef) -> list[str]:
+    """The overlay's values for an item."""
+    ov = plant.override_for(ref)
+    if ov is None:
+        return []
+    bits: list[str] = []
+    for label, val in (
+        ("normal", ov.normal_position),
+        ("locked", ov.locked_state),
+        ("fail", ov.fail_position),
+        ("pos_ind", ov.position_indication),
+        ("Pdes", ov.design_pressure),
+        ("Tdes", ov.design_temperature),
+        ("Pop", ov.operating_pressure),
+        ("Top", ov.operating_temperature),
+        ("Pset", ov.set_pressure),
+        ("setpoint", ov.setpoint),
+        ("trip_high", ov.trip.high if ov.trip else None),
+        ("trip_low", ov.trip.low if ov.trip else None),
+        ("mat", ov.material),
+        ("fluid", ov.fluid),
+        ("service", ov.service),
+    ):
+        if val is not None:
+            bits.append(f"{label}={fmt_quantity(val)}")
+    if ov.ipl is not None:
+        bits.append("IPL" if ov.ipl else "not IPL")
+    if ov.contents:
+        bits.append(
+            "contents=" + "+".join(c.name + (f" {c.fraction:g}" if c.fraction else "") for c in ov.contents)
+        )
+    if ov.hazards:
+        bits.append(f"hazards={','.join(ov.hazards)}")
+    bits += [f"{k}={v}" for k, v in ov.extra.items()]
+    return bits
+
+
+def _edge_summary(e: PipeEdge) -> str:
+    bits = [e.line_number, e.nominal_size, e.piping_class]
+    bits += [
+        f"{k}={v}"
+        for k, v in (("fluid", e.fluid), ("Pop", e.operating_pressure), ("Pdes", e.design_pressure))
+        if v
+    ]
+    return " ".join(b for b in bits if b) or "pipe"
+
+
+def _lines_line(topo: PlantTopology, ref: ItemRef) -> str | None:
+    """`lines: .N1(shell) L-201 3" CS-150; .N3 ...`: each distinct line, with the nozzles on it."""
+    on: dict[str, list[str]] = {}
+    for k in topo.own_keys(ref):
+        for e in topo.adj.get(k, ()):
+            owner = topo.nozzle_owner.get(k)
+            nz = owner[1] if owner else e.nozzle_at(k)
+            ch = owner[2] if owner else e.chamber_at(k)
+            nz_s = f".{nz}" + (f"({ch})" if ch else "") if nz else ""
+            txt = f"off-page to {_short(topo, e.other(k))}" if e.off_page else _edge_summary(e)
+            nzs = on.setdefault(txt, [])
+            if nz_s and nz_s not in nzs:
+                nzs.append(nz_s)
+    if not on:
+        return None
+    return "  lines: " + "; ".join(" ".join([", ".join(n), t]).strip() for t, n in on.items())
+
+
+def _next_tagged(topo: PlantTopology, ref: ItemRef) -> list[str]:
+    """The first tagged item on each branch, per nozzle, split upstream/downstream where the flow is known."""
+    sides: dict[str, str | None] = {}
+    nb = first_tagged(topo, ref, sides)
+    if not any(nb.values()):
+        return []
+    out = ["  next tagged items (through tees, reducers, spec breaks; not instrument root valves):"]
+    word = {"up": "upstream (flow into it)", "down": "downstream (flow out of it)"}
+    for nz, items in nb.items():
+        if not items:
+            continue
+        groups: dict[str | None, list[ItemRef]] = {}
+        for x in items:
+            groups.setdefault(sides.get(x.qualified_key), []).append(x)
+        head = f".{nz}" if nz else "(connections)"
+        named = flow_side(nz)
+        if named or len(groups) == 1:
+            s = next(iter(groups))
+            side = named or (word[s] if s else "")
+            if not named and nz and s == "down" and VENT_DRAIN.match(nz):
+                side = "downstream (vent/drain/relief outlet)"
+            out.append(
+                f"    {head}{' ' + side if side else ''}: " + ", ".join(describe(topo, x) for x in items)
+            )
+            continue
+        for s in ("up", "down", None):
+            if s in groups:
+                side = word[s] if s else "(flow direction not drawn)"
+                out.append(f"    {head} {side}: " + ", ".join(describe(topo, x) for x in groups[s]))
+    return out
+
+
+def _continuation(topo: PlantTopology, ref: ItemRef) -> list[str]:
+    """For an off-page connector: the sheet and connector it continues at, the line there, and the first
+    tagged item on that sheet; or why it has no continuation."""
+    plant = topo.plant
+    partners = plant.partners(ref)
+    if not partners:
+        um = next((u for u in plant.unmatched_off_page if u.ref.qualified_key == ref.qualified_key), None)
+        if um and um.reason != "external":
+            return [f"  continuation: UNMATCHED ({um.reason.replace('_', ' ')})"]
+        drawing = f" (names drawing {um.referenced_drawing})" if um and um.referenced_drawing else ""
+        return [f"  continuation: none (boundary connector){drawing}"]
+    out: list[str] = []
+    way = "continues on" if isinstance(ref.obj, pc.FlowOutPipeOffPageConnector) else "comes from"
+    for p in partners:
+        link = next(
+            lk
+            for lk in plant.off_page_links
+            if {lk.source.qualified_key, lk.target.qualified_key} == {ref.qualified_key, p.qualified_key}
+        )
+        ps = plant.sheet(p.sheet_id)
+        lns = sorted(
+            {e.line_number for e in topo.adj.get(p.qualified_key, ()) if not e.off_page and e.line_number}
+        )
+        far = [x for x in first_tagged(topo, p).get(None, []) if x.sheet_id == p.sheet_id]
+        out.append(
+            f"  continuation: {way} {p.sheet_id} ({ps.drawing_number}) at {describe(topo, p)}"
+            f" [linked by {link.origin}]; line there: {', '.join(lns) or '(no line number)'}"
+            + (f"; first tagged item there: {', '.join(describe(topo, x) for x in far)}" if far else "")
+        )
+    out += [f"  {b}" for b in _offpage_bits(plant, ref) if b.startswith("WRONG SHEET")]
+    return out
+
+
+def _reach_hit(topo: PlantTopology, hit: ReachHit) -> str:
+    arrow = {"out": "->", "in": "<-", "undirected": "--"}[hit.direction]
+
+    def port(nz: str | None, ch: str | None) -> str:
+        return f".{nz}" + (f"({ch})" if ch else "") if nz else ""
+
+    vias = [_short(topo, v) for v in hit.via]
+    if len(vias) > MAX_VIA:
+        vias = [*vias[:3], f"... {len(vias) - 6} more", *vias[-3:]]
+    lns = list(hit.line_numbers)
+    if len(lns) > 5:
+        lns = [*lns[:2], "...", *lns[-2:]]
+    target = "open end" if isinstance(hit.target.obj, OpenEnd) else _label(hit.target)
+    start = port(hit.start_nozzle, hit.start_chamber)
+    return (
+        f"    {start + ' ' if start else ''}{arrow} {target}{port(hit.target_nozzle, hit.target_chamber)}"
+        + (f" via {', '.join(vias)}" if vias else "")
+        + (f" [{', '.join(lns)}]" if lns else "")
+        + (" (cross-sheet)" if hit.crossed_sheets else "")
+    )
+
+
+def _reach_lines(topo: PlantTopology, ref: ItemRef, full: bool) -> list[str]:
+    hits = topo.reach(ref)
+    if not hits:
+        return []
+    cap = MAX_REACH_FULL if full else MAX_REACH
+    shown = hits
+    if len(hits) > cap:
+        shown = sorted(hits, key=lambda h: (not topo.roles(h.target) & {"equipment", "relief"}, len(h.via)))[
+            :cap
+        ]
+    out = ["  reaches:", *(_reach_hit(topo, h) for h in shown)]
+    if len(hits) > len(shown):
+        more = "" if full else "; --reach for more"
+        out.append(
+            f"    ... {len(hits) - len(shown)} more reached (equipment and relief first, nearest first){more}"
+        )
+    return out
+
+
+def _instrument_lines(topo: PlantTopology, ref: ItemRef) -> list[str]:
+    out: list[str] = []
+    if act := topo.actuated_valves.get(ref.qualified_key):
+        bits = [f"by {_short(topo, act.system)}"]
+        bits.append("controlled_by=" + (", ".join(_short(topo, c) for c in act.controlled_by) or "unlinked"))
+        bits += [f"{k}={v}" for k, v in (("fail", act.fail_action), ("actuator", act.actuator_type)) if v]
+        if act.positioner:
+            bits.append(f"positioner={act.positioner}")
+        out.append(f"  actuation: {', '.join(bits)}")
+    if inst := topo.instruments.get(ref.qualified_key):
+        if inst.loop_number:
+            out.append(f"  loop: {inst.loop_number}")
+        for label, pairs in (
+            ("senses", [(r, f".{nz}" if nz else "") for r, nz in inst.senses]),
+            ("actuates", [(r, f" ({fail})" if fail else "") for r, fail in inst.actuates]),
+            ("signals_to", [(r, f" [{ps}]" if ps else "") for r, ps, _ in inst.signals_to]),
+            ("signals_from", [(r, f" [{ps}]" if ps else "") for r, ps, _ in inst.signals_from]),
+        ):
+            if pairs:
+                out.append(f"  {label}: " + ", ".join(_short(topo, r) + x for r, x in pairs))
+    if attached := topo.instruments_for(ref):
+        out.append("  instruments: " + ", ".join(_label(i) for i in attached))
+    return out
+
+
+def _overlay_lines(topo: PlantTopology, ref: ItemRef) -> list[str]:
+    plant = topo.plant
+    ov = plant.overlay
+    if ov is None:
+        return []
+
+    def names(key: str) -> bool:
+        m = plant.resolve_key_one(key)
+        return m is not None and m.qualified_key == ref.qualified_key
+
+    def label(key: str) -> str:
+        m = plant.resolve_key_one(key)
+        return _short(topo, m) if m else key
+
+    out: list[str] = []
+    ils = [
+        il
+        for il in ov.interlocks
+        if any(names(k) for k in [*(t.ref for t in il.triggers), *(a.target for a in il.actions)])
+    ]
+    if ils:
+        out.append("  interlocks: " + ", ".join(il.id + (f" ({il.name})" if il.name else "") for il in ils))
+    rels = [f"{r.kind} {label(r.to_ref)}" for r in ov.relations if names(r.from_ref)]
+    rels += [
+        f"{label(r.from_ref)} {r.kind} it" for r in ov.relations if names(r.to_ref) and r.kind != "measures"
+    ]
+    if rels:
+        out.append("  relations: " + "; ".join(rels))
+    modes = [f"{m.id}={pos}" for m in ov.modes for k, pos in m.valve_positions.items() if names(k)]
+    if modes:
+        out.append("  modes: " + ", ".join(modes))
+    return out
+
+
+def _about_one(topo: PlantTopology, ref: ItemRef, reach: bool) -> str:
+    plant = topo.plant
+    lines = [f"=== {_label(ref)} [id={ref.key}] ==="]
+    if roles := sorted(topo.roles(ref)):
+        lines.append(f"  roles: {', '.join(roles)}")
+    held = held_class(ref.obj)
+    if held:
+        lines.append(
+            f"  drawn as {held.replace('_', ' ')}; DEXPI has no class for it ({short_class(ref)} here)"
+        )
+    desc = mls_text(getattr(ref.obj, "equipmentDescription", None)) or mls_text(
+        getattr(ref.obj, "pipeConnectorDescription", None)
+    )
+    if desc:
+        lines.append(f"  description: {desc}")
+    if (topo.roles(ref) & {"valve", "relief"}) and (st := _state(topo, ref)):
+        lines.append(f"  state: {st}")
+    if attrs := _attributes(ref.obj):
+        lines.append(f"  attributes: {', '.join(attrs)}")
+    lines += _chambers(ref.obj)
+    if bits := _override_bits(plant, ref):
+        lines.append(f"  overlay: {', '.join(bits)}")
+    if (ln := _lines_line(topo, ref)) is not None:
+        lines.append(ln)
+    lines += _next_tagged(topo, ref)
+    if isinstance(ref.obj, pc.PipeOffPageConnector):
+        lines += _continuation(topo, ref)
+    lines += _reach_lines(topo, ref, reach)
+    lines += _instrument_lines(topo, ref)
+    lines += _overlay_lines(topo, ref)
+    areas = [
+        a.name for a in topo.plant_areas() if any(m.qualified_key == ref.qualified_key for m in a.members)
+    ]
+    if areas:
+        lines.append(f"  plant area: {', '.join(areas)}")
+    ov = plant.override_for(ref)
+    notes = [b.text for b in topo.notes_for_item.get(ref.qualified_key, ()) if b.kind == "note"]
+    notes += ov.notes if ov else []
+    if notes:
+        lines.append("  notes:")
+        lines += [f"    - {n}" for n in dict.fromkeys(notes)]
+    return "\n".join(lines)
+
+
+def _search(topo: PlantTopology, query: str) -> str:
+    """No tag or id named: items, then sheet text, holding every word of *query*."""
+    items = topo.find_by_words(query)
+    texts = topo.search_text(query.split())
+    if not items and not texts:
+        return f"No item or text matching {query!r}."
+    out = [f"=== Search {query!r} (not a tag or id) ==="]
+    if items:
+        more = f", +{len(items) - 20} more" if len(items) > 20 else ""
+        out.append("  matching items: " + ", ".join(_label(r) for r in items[:20]) + more)
+    if texts:
+        out.append("  matching text:")
+        out += [f"    [{b.sheet_id}/{b.kind}] {b.text}" for b in texts[:10]]
+    return "\n".join(out)
+
+
+def format_about(topo: PlantTopology, refs: list[str], *, reach: bool = False) -> str:
+    """Everything about each item named, in one compact block per item; words that name no item are
+    searched for. `reach` lists up to MAX_REACH_FULL items reached (else MAX_REACH)."""
+    blocks: list[str] = []
+    for q in refs:
+        try:
+            blocks.append(_about_one(topo, topo.plant.resolve_one(q), reach))
+        except AmbiguousReferenceError as exc:
+            if len({(m.sheet_id, m.tag) for m in exc.matches}) == 1 and len(exc.matches) <= 4:
+                # one tag on one sheet held by several objects (an instrument's loop and functions)
+                blocks += [_about_one(topo, m, reach) for m in exc.matches]
+            else:
+                blocks.append(str(exc))
+        except PlantLookupError:
+            blocks.append(_search(topo, q))
+    return "\n\n".join(blocks)
+
+
+def format_brief(topo: PlantTopology, refs: list[str]) -> str:
+    """One line per reference: drawn or `NOT ON THE DRAWINGS`, its class, and the sheet(s) it is on."""
+    plant = topo.plant
+    out: list[str] = []
+    for q in refs:
+        found = plant.resolve(q)
+        if not found:
+            out.append(f"{q}: NOT ON THE DRAWINGS")
+            continue
+        r = found[0]
+        where = ", ".join(
+            dict.fromkeys(f"{m.sheet_id} ({plant.sheet(m.sheet_id).drawing_number})" for m in found[:4])
+        )
+        out.append(f"{q}: drawn, {_class_name(r)}; {where}")
+    return "\n".join(out)

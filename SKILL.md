@@ -13,6 +13,7 @@ A plant is one or more standard DEXPI files (DEXPI 2.0/2.0.1 XML, Proteus XML, o
 |---|---|
 | plant overview: sheets, counts, equipment, relief, fluids, off-page links, areas | `pid info PATH` |
 | items by role (`relief`, `valve`, `isolation_valve`, `control_valve`, `on_off_valve`, `check_valve`, `vessel`, `exchanger`, `mover`, `instrument`, `off_page`, `spec_break`) or DEXPI class | `pid list PATH [TYPE] [--sheet S]` |
+| one or more items in full (attributes, chambers, lines per nozzle, next tagged items up/downstream, equipment reached, instruments, interlocks, notes, off-page continuation); words that are not a tag are searched; `--brief` says only whether each is drawn | `pid about PATH REF... [--brief] [--reach]` |
 
 Output over ~18,000 characters is cut with a note: narrow with `--sheet`, fewer tags, or `--full`.
 

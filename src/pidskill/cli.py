@@ -8,7 +8,14 @@ import io
 import sys
 from collections.abc import Sequence
 
-from pidskill.formatters import format_info, format_list
+from pidskill.formatters import (
+    MAX_REACH,
+    MAX_REACH_FULL,
+    format_about,
+    format_brief,
+    format_info,
+    format_list,
+)
 from pidskill.plant import PlantLookupError, load_plant
 from pidskill.topology import PlantTopology
 
@@ -50,6 +57,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("type", nargs="?", default=None, help="Role or DEXPI class (omit to count roles)")
     p_list.add_argument("--sheet", default=None, help="Limit to one sheet id or drawing number")
 
+    p_about = command(
+        "about", help="Items in full: attributes, chambers, lines, neighbours, reach, instruments, notes"
+    )
+    p_about.add_argument("path")
+    p_about.add_argument("refs", nargs="+", help="Tags, ids, SHEET:ids, or search words")
+    p_about.add_argument("--brief", action="store_true", help="One line per ref: drawn or not, class, sheet")
+    p_about.add_argument(
+        "--reach", action="store_true", help=f"List up to {MAX_REACH_FULL} items reached, not {MAX_REACH}"
+    )
+
     return parser
 
 
@@ -60,6 +77,12 @@ def _run(args: argparse.Namespace) -> int:
             print(format_info(topo))
         elif args.command == "list":
             print(format_list(topo, args.type, sheet_id=args.sheet))
+        elif args.command == "about":
+            print(
+                format_brief(topo, args.refs)
+                if args.brief
+                else format_about(topo, args.refs, reach=args.reach)
+            )
         return 0
     except (FileNotFoundError, ValueError, KeyError, PlantLookupError) as exc:
         msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc

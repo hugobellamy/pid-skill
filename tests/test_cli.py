@@ -41,3 +41,22 @@ def test_cli_errors_exit_nonzero(capsys):
 
     assert main(["list", DEMO, "valve", "--sheet", "S9"]) == 2
     assert capsys.readouterr().err.startswith("error: Unknown sheet 'S9'")
+
+
+def test_cli_about(capsys):
+    assert main(["about", DEMO, "T-101", "FV-101"]) == 0
+    out = capsys.readouterr().out
+    assert "=== [S1] T-101 (Tank) [id=S1:T101] ===" in out
+    assert "=== [S1] FV-101 (Globe Valve) [id=S1:FV101] ===" in out
+    assert "  interlocks: I-101 (Low-Low Level Trip)" in out
+
+    assert main(["about", DEMO, "P-101", "--reach"]) == 0
+    assert "  reaches:" in capsys.readouterr().out
+
+
+def test_cli_about_brief(capsys):
+    assert main(["about", DEMO, "T-101", "XX-999", "--brief"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "T-101: drawn, tank; S1 (PID-001)",
+        "XX-999: NOT ON THE DRAWINGS",
+    ]

@@ -1,11 +1,12 @@
-"""Tests for the plain-text formatters: `format_info` and `format_list`."""
+"""Tests for the plain-text formatters: `format_info`, `format_list`, `format_about` and `format_brief`."""
 
 import shutil
 from pathlib import Path
 
 import pytest
 
-from pidskill.formatters import _merge_suffixes, format_info, format_list
+from pidskill import formatters
+from pidskill.formatters import _merge_suffixes, format_about, format_brief, format_info, format_list
 from pidskill.plant import load_plant
 from pidskill.topology import PlantTopology
 
@@ -105,3 +106,88 @@ def test_list_off_page_connectors(topo):
     assert "  TO-PRODUCT [S2] flow out pipe off page connector: no continuation (boundary)" in lines
     assert "Off-page links: 1 stitched, 3 external boundary" in lines
     assert lines[-1] == "Off-page references naming a sheet other than the continuation's: 0"
+
+
+def test_about_tank(topo):
+    lines = format_about(topo, ["T-101"]).splitlines()
+    assert lines[0] == "=== [S1] T-101 (Tank) [id=S1:T101] ==="
+    assert "  roles: equipment, vessel" in lines
+    assert "  description: Feed Surge Tank" in lines
+    assert "  attributes: nominalCapacityVolume=25 m³" in lines
+    assert "  chamber Shell: Processing, Pdes=-0.1 barg..10 barg, Tdes=-10 °C..120 °C, mat=1.4404" in lines
+    assert "    .N1 downstream (flow out of it): V-101 (gate valve, NO)" in lines
+    assert "    .N1(Shell) -> [S1] P-101 (Centrifugal Pump).N1 via S1:V-101 [L-101]" in lines
+    assert "  instruments: [S1] LICSA-101 (Process Instrumentation Function)" in lines
+    assert "  plant area: Z-1: Tank Bund" in lines
+    assert "    - Note 1: Pump P-101 requires flooded suction from T-101." in lines
+    assert not any(line.lstrip().startswith(("evidence", "zones", "openskill")) for line in lines)
+
+
+def test_about_pump_lines_per_nozzle_and_cross_sheet_reach(topo):
+    out = format_about(topo, ["P-101"])
+    assert "  attributes: designPressureHead=45 m, designVolumeFlowRate=12 m³/h" in out
+    assert "  lines: .N1 L-101 DN 50 CS-150 fluid=WATER Pop=1.2 barg Pdes=19.6 barg; .N2 L-102" in out
+    assert "    .N1 upstream (flow into it): V-101 (gate valve, NO)" in out
+    assert "    .N2 downstream (flow out of it): CV-101 (swing check valve)" in out
+    assert (
+        "    .N2 -> [S2] E-201 (Tubular Heat Exchanger).N1(Shell) via S1:CV-101, S1:FV-101, S2:V-201 "
+        "[L-102, L-201] (cross-sheet)"
+    ) in out
+
+
+def test_about_multi_chamber_exchanger(topo):
+    out = format_about(topo, ["E-201"])
+    assert "  chamber Shell: Processing, Pdes=?..16 barg, Tdes=?..150 °C, mat=1.4404" in out
+    assert "  chamber Tube: Cooling, Pdes=?..10 barg, Tdes=?..120 °C, mat=1.4306" in out
+    assert ".N3(Tube) CW-201 DN 40 CW-150 fluid=CW" in out
+    assert "    .N3(Tube) -- [S2] CW-SUPPLY (Flow In Pipe Off Page Connector) [CW-201]" in out
+    assert "    .N1(Shell) <- [S1] P-101" in out
+
+
+def test_about_actuated_valve_with_interlock(topo):
+    lines = format_about(topo, ["FV-101"]).splitlines()
+    assert "  state: FC" in lines
+    assert "    (connections) upstream (flow into it): CV-101 (swing check valve)" in lines
+    assert "    (connections) downstream (flow out of it): V-201 (ball valve, NO)" in lines
+    assert "  actuation: by S1:AS-101, controlled_by=S1:LICSA-101, fail=FailClose" in lines
+    assert "  interlocks: I-101 (Low-Low Level Trip)" in lines
+
+
+def test_about_off_page_continuation(topo):
+    out = format_about(topo, ["S1:OPC1_OUT"])
+    assert out.startswith("=== [S1] OPC-1 (Flow Out Pipe Off Page Connector) [id=S1:OPC1_OUT] ===")
+    assert (
+        "  continuation: continues on S2 (PID-002) at [S2] off-page 'OPC-1' [linked by dexpi-ref]; "
+        "line there: L-201; first tagged item there: V-201 (ball valve, NO)"
+    ) in out
+
+
+def test_about_word_search_and_unknown(topo):
+    out = format_about(topo, ["flooded suction"])
+    assert out.splitlines() == [
+        "=== Search 'flooded suction' (not a tag or id) ===",
+        "  matching items: [S1] T-101 (Tank), [S1] P-101 (Centrifugal Pump)",
+        "  matching text:",
+        "    [S1/note] Note 1: Pump P-101 requires flooded suction from T-101.",
+    ]
+    assert format_about(topo, ["zzqx"]) == "No item or text matching 'zzqx'."
+
+
+def test_about_reach_cap(topo, monkeypatch):
+    monkeypatch.setattr(formatters, "MAX_REACH", 1)
+    monkeypatch.setattr(formatters, "MAX_REACH_FULL", 3)
+    short = format_about(topo, ["E-201"])
+    assert short.count(" (Tubular Heat Exchanger)") == 1
+    assert "    ... 3 more reached (equipment and relief first, nearest first); --reach for more" in short
+    assert "    .N1(Shell) <- [S1] P-101" in short  # equipment first
+    full = format_about(topo, ["E-201"], reach=True)
+    assert "    ... 1 more reached (equipment and relief first, nearest first)" in full
+    assert "--reach for more" not in full
+
+
+def test_brief(topo):
+    assert format_brief(topo, ["T-101", "XX-999", "S2:V-201"]).splitlines() == [
+        "T-101: drawn, tank; S1 (PID-001)",
+        "XX-999: NOT ON THE DRAWINGS",
+        "S2:V-201: drawn, ball valve; S2 (PID-002)",
+    ]
