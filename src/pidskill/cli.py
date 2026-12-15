@@ -18,6 +18,7 @@ from pidskill.formatters import (
     format_read,
     format_text,
     format_trips,
+    format_validate,
 )
 from pidskill.plant import PlantLookupError, load_plant
 from pidskill.topology import PlantTopology
@@ -85,12 +86,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
+    p_validate = command("validate", help="Check DEXPI rules, load losses, overlay keys, off-page links")
+    p_validate.add_argument("path")
+
     return parser
 
 
 def _run(args: argparse.Namespace) -> int:
     try:
-        topo = PlantTopology(load_plant(args.path))
+        plant = load_plant(args.path)
+        if args.command == "validate":
+            text, code = format_validate(plant)
+            print(text)
+            return code
+        topo = PlantTopology(plant)
         if args.command == "info":
             print(format_info(topo))
         elif args.command == "list":

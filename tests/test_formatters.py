@@ -1,4 +1,4 @@
-"""Tests for the plain-text formatters: info, list, about, brief, read, text and trips."""
+"""Tests for the plain-text formatters: info, list, about, brief, read, text, trips and validate."""
 
 import shutil
 from pathlib import Path
@@ -15,6 +15,7 @@ from pidskill.formatters import (
     format_read,
     format_text,
     format_trips,
+    format_validate,
 )
 from pidskill.plant import load_plant
 from pidskill.topology import PlantTopology
@@ -274,3 +275,22 @@ def test_trips(topo):
 def test_trips_without_overlay():
     out = format_trips(PlantTopology(load_plant(DEMO / "sheet2.xml")))
     assert out == "No trips, switching instruments, actuated valves, or interlocks found."
+
+
+def test_validate_clean_plant(topo):
+    assert format_validate(topo.plant) == ("OK: Two-Sheet Demo Plant (2 sheet(s), 0 validation issues).", 0)
+
+
+def test_validate_flags_unresolved_overlay_keys(tmp_path):
+    shutil.copytree(DEMO, tmp_path / "plant")
+    overlay = tmp_path / "plant" / "plant.pid.json"
+    overlay.write_text(
+        overlay.read_text().replace('"S2:V201"', '"S2:NOPE"').replace('"S1:FV101"', '"FV-999"')
+    )
+    text, code = format_validate(load_plant(tmp_path / "plant"))
+    assert code == 1
+    assert text.splitlines() == [
+        "Validation: 2 error(s), 0 warning(s).",
+        "[overlay/key] overrides: 'S2:NOPE' names no object",
+        "[overlay/key] interlocks.I-101: 'FV-999' names no object",
+    ]

@@ -76,3 +76,8 @@ def test_cli_read_text_trips(capsys):
 
     assert main(["text", DEMO, "--sheet", "S9"]) == 2
     assert capsys.readouterr().err.startswith("error: Unknown sheet 'S9'")
+
+
+def test_cli_validate(capsys):
+    assert main(["validate", DEMO]) == 0
+    assert capsys.readouterr().out.startswith("OK: Two-Sheet Demo Plant")

@@ -7,12 +7,15 @@ from collections import Counter
 from enum import Enum
 from pathlib import Path
 
+from pydexpi.loaders.error_registry import ErrorLevels
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
 from pydexpi.pydexpi_classes.pydexpi_classes import PhysicalQuantity, PyDexpiBaseModel
 from pydexpi.toolkits import base_model_utils as bmu
 from pydexpi.toolkits.display_name import humanize_class_name
+from pydexpi.validation import validate as dexpi_validate
 
 from pidskill.neighbours import VENT_DRAIN, describe, first_tagged, flow_side, short_class
+from pidskill.overlay import overlay_keys, validate_overlay_file
 from pidskill.plant import AmbiguousReferenceError, ItemRef, Plant, PlantLookupError, Sheet
 from pidskill.roles import KNOWN_ROLES, held_class
 from pidskill.states import valve_state
@@ -863,3 +866,51 @@ def format_trips(topo: PlantTopology) -> str:
     if overlay:
         lines += _trip_block("Interlocks, plant.pid.json", overlay, "trigger", "action")
     return "\n".join(lines)
+
+
+def format_validate(plant: Plant) -> tuple[str, int]:
+    """Check a plant: (text, exit code), exit 1 on any error.
+
+    Errors: mandatory pyDEXPI rules, anything the loader dropped or warned about, a `plant.pid.json`
+    that breaks its schema or uses a key naming no object (or several), and off-page connectors left
+    unmatched other than `external` ones. Warnings: non-mandatory pyDEXPI rules.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    for s in plant.sheets:
+        for entry in s.load_errors:
+            if entry.level != ErrorLevels.INFO:
+                where = (
+                    f" (line {entry.line})" if entry.line else (f" ({entry.xpath})" if entry.xpath else "")
+                )
+                errors.append(f"[{s.id}/dropped] {s.path.name}: {entry.message}{where}")
+        errors.extend(f"[{s.id}/dropped] {s.path.name}: {msg}" for msg in s.load_log)
+        for iss in dexpi_validate(s.model):
+            lvl = iss.level_of_recommendation.value
+            ids = f" ({', '.join(iss.affected_component_ids[:5])})" if iss.affected_component_ids else ""
+            msg = f"{iss.applied_rule_id}: {iss.short_description}{ids}"
+            if lvl.upper() == "MANDATORY":
+                errors.append(f"[{s.id}/dexpi] {msg}")
+            else:
+                warnings.append(f"[{s.id}/dexpi {lvl}] {msg}")
+
+    if plant.overlay_path:
+        errors.extend(f"[overlay] {err}" for err in validate_overlay_file(plant.overlay_path))
+    if plant.overlay:
+        for where, key in overlay_keys(plant.overlay):
+            if plant.resolve_key_one(key) is None:
+                n = len(plant.resolve_key(key))
+                problem = f"names {n} objects; qualify it as SHEET:ID" if n else "names no object"
+                errors.append(f"[overlay/key] {where}: {key!r} {problem}")
+
+    for u in plant.unmatched_off_page:
+        if u.reason != "external":
+            errors.append(
+                f"[{u.ref.sheet_id}/off-page] {u.ref.key} ({u.connector_number or '?'}) -> "
+                f"{u.referenced_drawing}:{u.referenced_connector} ({u.reason})"
+            )
+
+    if not errors and not warnings:
+        return f"OK: {plant.name} ({len(plant.sheets)} sheet(s), 0 validation issues).", 0
+    summary = f"Validation: {len(errors)} error(s), {len(warnings)} warning(s)."
+    return "\n".join([summary, *errors, *warnings]), (1 if errors else 0)
