@@ -13,10 +13,10 @@ from pydexpi.toolkits import base_model_utils as bmu
 from pydexpi.toolkits.display_name import humanize_class_name
 
 from pidskill.neighbours import VENT_DRAIN, describe, first_tagged, flow_side, short_class
-from pidskill.plant import AmbiguousReferenceError, ItemRef, Plant, PlantLookupError
+from pidskill.plant import AmbiguousReferenceError, ItemRef, Plant, PlantLookupError, Sheet
 from pidskill.roles import KNOWN_ROLES, held_class
 from pidskill.states import valve_state
-from pidskill.topology import OpenEnd, PipeEdge, PlantTopology, ReachHit
+from pidskill.topology import OpenEnd, PipeEdge, PlantTopology, ReachHit, TripEntry
 from pidskill.values import clean_value, fmt_quantity, mls_text, object_tag
 
 _OFF_PAGE = (pc.PipeOffPageConnector, pc.SignalOffPageConnector)
@@ -647,3 +647,219 @@ def format_brief(topo: PlantTopology, refs: list[str]) -> str:
         )
         out.append(f"{q}: drawn, {_class_name(r)}; {where}")
     return "\n".join(out)
+
+
+def _sheet_header(s: Sheet) -> str:
+    """`## S1 [PID-001] — Feed Storage and Pumping rev A`."""
+    title = f" — {_cap(s.title, 80)}" if s.title else ""
+    rev = f" rev {s.revision}" if s.revision else ""
+    return f"## {s.id} [{s.drawing_number}]{title}{rev}"
+
+
+def _sheet_lines(topo: PlantTopology, sheet_id: str, order: dict[str, int]) -> list[str]:
+    """`L-101 (DN 50, CS-150, WATER): T-101, V-101, P-101`: each line number's tagged items."""
+    by_line: dict[str, tuple[list[str], dict[str, ItemRef]]] = {}
+    for e in topo.pipe_edges:
+        if e.sheet_id != sheet_id or e.off_page:
+            continue
+        meta, items = by_line.setdefault(e.line_number or "(no line number)", ([], {}))
+        for x in (e.nominal_size, e.piping_class, e.fluid):
+            if x and x not in meta:
+                meta.append(x)
+        for r in (e.source, e.target):
+            if r.tag and not isinstance(r.obj, (OpenEnd, *_HIDDEN)):
+                items.setdefault(r.qualified_key, r)
+    out: list[str] = []
+    for num, (meta, items) in sorted(by_line.items()):
+        refs = sorted(items.values(), key=lambda r: order.get(r.qualified_key, len(order)))
+        meta_s = f" ({', '.join(meta)})" if meta else ""
+        out.append(f"  {num}{meta_s}: " + ", ".join(r.tag or r.key for r in refs))
+    return out
+
+
+def _read_instrument(topo: PlantTopology, r: ItemRef) -> str:
+    """`LICSA-101 (loop L-101): senses T-101.N3; actuates FV-101 (FC)`."""
+    info = topo.instruments.get(r.qualified_key)
+    loop = f" (loop {info.loop_number})" if info and info.loop_number else ""
+    bits: list[str] = []
+    if info and info.senses:
+        bits.append(
+            "senses " + ", ".join(_short(topo, x) + (f".{nz}" if nz else "") for x, nz in info.senses)
+        )
+    if info and info.actuates:
+        bits.append(
+            "actuates " + ", ".join(_short(topo, x) + (f" ({f})" if f else "") for x, f in info.actuates)
+        )
+    if safety := clean_value(getattr(r.obj, "safetyRelevanceClass", None)):
+        bits.append(str(safety.value if isinstance(safety, Enum) else safety))
+    return f"  {r.tag or r.key}{loop}" + (f": {'; '.join(bits)}" if bits else "")
+
+
+def _read_off_page(topo: PlantTopology, sheet_ids: set[str]) -> list[str]:
+    plant = topo.plant
+    out: list[str] = []
+    for link in plant.off_page_links:
+        if {link.source.sheet_id, link.target.sheet_id} & sheet_ids:
+            arrow = {"forward": "->", "reverse": "<-"}.get(link.direction, "--")
+            out.append(f"  {_short(topo, link.source)} {arrow} {_short(topo, link.target)} ({link.kind})")
+    for u in plant.unmatched_off_page:
+        if u.ref.sheet_id in sheet_ids:
+            why = "boundary" if u.reason == "external" else f"UNMATCHED ({u.reason.replace('_', ' ')})"
+            desc = mls_text(getattr(u.ref.obj, "pipeConnectorDescription", None))
+            out.append(f"  {_short(topo, u.ref)}: {why}" + (f" — {desc}" if desc else ""))
+    return ["## Off-page links", *out] if out else []
+
+
+def format_read(topo: PlantTopology, *, sheet_id: str | None = None) -> str:
+    """Whole-sheet (or whole-plant) digest: items in reading order, lines, instruments, notes, off-page."""
+    plant = topo.plant
+    sheets = [plant.sheet(sheet_id)] if sheet_id else plant.sheets
+    sections: list[str] = []
+    for s in sheets:
+        drawn = topo.reading_order(s.id)
+        order = {r.qualified_key: i for i, r in enumerate(drawn)}
+        lines = [_sheet_header(s)]
+        if drawn:
+            lines.append("Drawn (top-left to bottom-right):")
+            for r in drawn:
+                desc = mls_text(getattr(r.obj, "equipmentDescription", None))
+                extras = [_cap(desc, 60)] if desc else []
+                if topo.roles(r) & {"valve", "relief"} and (st := _state(topo, r)):
+                    extras.append(st)
+                if pset := fmt_quantity(getattr(r.obj, "setPressureHigh", None)):
+                    extras.append(f"set={pset}")
+                lines.append(f"  {r.tag} {_class_name(r)}" + (f": {', '.join(extras)}" if extras else ""))
+        if piping := _sheet_lines(topo, s.id, order):
+            lines += ["Lines:", *piping]
+        insts = sorted(
+            topo.list_by_type("instrument", sheet_id=s.id),
+            key=lambda r: order.get(r.qualified_key, len(order)),
+        )
+        if insts:
+            lines += ["Instruments:", *(_read_instrument(topo, r) for r in insts)]
+        notes = [b.text for b in topo.text_blocks if b.sheet_id == s.id and b.kind == "note"]
+        if notes:
+            lines += ["Notes:", *(f"  {n}" for n in notes)]
+        sections.append("\n".join(lines))
+    if off := _read_off_page(topo, {s.id for s in sheets}):
+        sections.append("\n".join(off))
+    return "\n\n".join(sections)
+
+
+_TITLE_FIELDS = (
+    "projectName",
+    "drawingNumber",
+    "drawingName",
+    "revisionNumber",
+    "sheetNumber",
+    "totalNumberOfSheets",
+    "designerName",
+    "approverName",
+)
+
+
+def _title_block(s: Sheet) -> str | None:
+    """`[S1/title-block] projectName=..., drawingNumber=PID-001, ...` from the sheet's `MetaData`."""
+    md = s.plant_model.metaData if s.plant_model else None
+    bits = [f"{f}={v}" for f in _TITLE_FIELDS if md and (v := clean_value(getattr(md, f, None))) is not None]
+    return f"[{s.id}/title-block] " + ", ".join(bits) if bits else None
+
+
+def format_text(
+    topo: PlantTopology,
+    *,
+    find: list[str] | None = None,
+    near: str | None = None,
+    sheet_id: str | None = None,
+) -> str:
+    """Sheet notes, title block, and labels; `find` keeps text holding every word, `near` text tied to
+    or naming one item, `sheet_id` (id or drawing number) one sheet."""
+    plant = topo.plant
+    sheets = [plant.sheet(sheet_id)] if sheet_id else plant.sheets
+    needles = [w.lower() for w in find or [] if w.strip()]
+    lines: list[str] = []
+    titled: set[str] = set()  # sheets whose MetaData line is printed: their drawn title block repeats it
+    for s in sheets:
+        tb = _title_block(s)
+        if tb and not near and all(n in tb.lower() for n in needles):
+            lines.append(tb)
+            titled.add(s.id)
+    blocks = topo.search_text(find or [], sheet_id=sheet_id)
+    if near:
+        target = plant.resolve_one(near)
+        tag = (target.tag or "").lower()
+        blocks = [
+            b
+            for b in blocks
+            if any(r.qualified_key == target.qualified_key for r in b.refs) or (tag and tag in b.text.lower())
+        ]
+    seen: set[tuple[str, str, str]] = set()
+    for b in blocks:
+        owners = [r for r in b.refs if not isinstance(r.obj, (pc.MetaData, pc.PlantModel))]
+        if len(owners) == 1 and b.kind == "label" and b.text == owners[0].tag:
+            continue  # a tag drawn beside its own symbol says nothing more
+        if any(isinstance(r.obj, pc.MetaData) for r in b.refs):
+            if b.sheet_id in titled:
+                continue
+            kind = "title-block"
+        else:
+            kind = b.kind
+        if (b.sheet_id, kind, b.text) in seen:
+            continue
+        seen.add((b.sheet_id, kind, b.text))
+        owner_s = " -> " + ", ".join(_short(topo, r) for r in owners) if owners else ""
+        lines.append(f"[{b.sheet_id}/{kind}] {b.text}{owner_s}")
+    return "\n".join(lines) if lines else "No matching sheet text."
+
+
+def _trip_meta(t: TripEntry) -> str:
+    """` (loop=L-101, SIL 2, setpoint=10% level, active in hand)`."""
+    bits = [
+        x
+        for x in (
+            t.loop and f"loop={t.loop}",
+            t.safety_class,
+            t.voting and f"voting={t.voting}",
+            t.location,
+            t.setpoint and f"setpoint={t.setpoint}",
+            t.reset and f"reset={t.reset}",
+            "IPL" if t.ipl else None,
+        )
+        if x
+    ]
+    if t.active_in_hand is not None:
+        bits.append("active in hand" if t.active_in_hand else "bypassed in hand")
+    return f" ({', '.join(bits)})" if bits else ""
+
+
+def _trip_block(title: str, entries: list[TripEntry], watch: str, act: str) -> list[str]:
+    out = [f"{title} ({len(entries)}):"]
+    for t in entries:
+        out.append(f"  {t.tag}{_trip_meta(t)}")
+        out += [f"    {label}: {', '.join(xs)}" for label, xs in ((watch, t.senses), (act, t.actuates)) if xs]
+        if t.notes:
+            out.append(f"    note: {t.notes}")
+    return out
+
+
+def format_trips(topo: PlantTopology) -> str:
+    """Switching and safety instruments, actuated valves with their fail actions, and overlay interlocks."""
+    entries = topo.trips()
+    dexpi = [t for t in entries if t.source == "dexpi"]
+    overlay = [t for t in entries if t.source == "overlay"]
+    actuated = list(topo.actuated_valves.values())
+    if not (entries or actuated):
+        return "No trips, switching instruments, actuated valves, or interlocks found."
+    lines = _trip_block("Instruments", dexpi, "watches", "acts on") if dexpi else []
+    if actuated:
+        lines.append(f"Actuated valves ({len(actuated)}):")
+        for a in actuated:
+            bits = [f"fail={a.fail_action or 'unknown'}"]
+            bits += [
+                f"{k}={v}" for k, v in (("actuator", a.actuator_type), ("positioner", a.positioner)) if v
+            ]
+            bits.append("by " + (", ".join(_short(topo, c) for c in a.controlled_by) or "unlinked"))
+            lines.append(f"  {_short(topo, a.valve)} {_class_name(a.valve)}: {', '.join(bits)}")
+    if overlay:
+        lines += _trip_block("Interlocks, plant.pid.json", overlay, "trigger", "action")
+    return "\n".join(lines)

@@ -1,4 +1,4 @@
-"""Tests for the plain-text formatters: `format_info`, `format_list`, `format_about` and `format_brief`."""
+"""Tests for the plain-text formatters: info, list, about, brief, read, text and trips."""
 
 import shutil
 from pathlib import Path
@@ -6,7 +6,16 @@ from pathlib import Path
 import pytest
 
 from pidskill import formatters
-from pidskill.formatters import _merge_suffixes, format_about, format_brief, format_info, format_list
+from pidskill.formatters import (
+    _merge_suffixes,
+    format_about,
+    format_brief,
+    format_info,
+    format_list,
+    format_read,
+    format_text,
+    format_trips,
+)
 from pidskill.plant import load_plant
 from pidskill.topology import PlantTopology
 
@@ -191,3 +200,77 @@ def test_brief(topo):
         "XX-999: NOT ON THE DRAWINGS",
         "S2:V-201: drawn, ball valve; S2 (PID-002)",
     ]
+
+
+def test_read_whole_plant(topo):
+    out = format_read(topo)
+    s1, s2, links = out.split("\n\n")
+    lines = s1.splitlines()
+    assert lines[0] == "## S1 [PID-001] — Feed Storage and Pumping rev A"
+    drawn = lines[lines.index("Drawn (top-left to bottom-right):") + 1 : lines.index("Lines:")]
+    assert [d.split()[0] for d in drawn] == [
+        *("LT-101", "LICSA-101", "PSV-101", "T-101", "V-101", "P-101", "CV-101", "FV-101", "OPC-1")
+    ]
+    assert "  T-101 tank: Feed Surge Tank" in lines and "  FV-101 globe valve: FC" in lines
+    assert "  L-101 (DN 50, CS-150, WATER): T-101, V-101, P-101" in lines
+    assert "  LICSA-101 (loop 101): senses S1:T-101.N3; actuates S1:FV-101 (FailClose); SIL 2" in lines
+    assert "  Note 1: Pump P-101 requires flooded suction from T-101." in lines
+    assert s2.startswith("## S2 [PID-002] — Feed Cooling rev A")
+    assert "  V-202 ball valve: NO, CSO" in s2.splitlines()
+    assert links.splitlines() == [
+        "## Off-page links",
+        "  S1:OPC-1 -> S2:OPC-1 (pipe)",
+        "  S2:TO-PRODUCT: boundary — To Product Storage",
+        "  S2:CW-SUPPLY: boundary",
+        "  S2:CW-RETURN: boundary",
+    ]
+
+
+def test_read_one_sheet(topo):
+    out = format_read(topo, sheet_id="PID-001")
+    assert out.startswith("## S1 [PID-001]") and "## S2" not in out and "E-201" not in out.split("Lines:")[0]
+    assert out.endswith("## Off-page links\n  S1:OPC-1 -> S2:OPC-1 (pipe)")
+
+
+def test_text_all_and_title_block(topo):
+    lines = format_text(topo).splitlines()
+    assert lines[0].startswith("[S1/title-block] projectName=Two-Sheet Demo Plant, drawingNumber=PID-001")
+    assert "[S1/label] Feed Surge Tank -> S1:T-101" in lines
+    assert "[S1/label] T-101 -> S1:T-101" not in lines  # the tag beside its own symbol
+    assert not any(ln.startswith("[S1/title-block] DRAWING NO.") for ln in lines)  # MetaData already says it
+
+
+def test_text_find_near_and_sheet(topo):
+    assert format_text(topo, find=["flooded"]).splitlines() == [
+        "[S1/note] Note 1: Pump P-101 requires flooded suction from T-101. -> S1:T-101, S1:P-101"
+    ]
+    near = format_text(topo, near="P-101").splitlines()
+    assert near == [
+        "[S1/note] Note 1: Pump P-101 requires flooded suction from T-101. -> S1:T-101, S1:P-101",
+        "[S1/label] Feed Transfer Pump -> S1:P-101",
+        "[S1/label] NOTE 1 -> S1:P-101",
+        "[S2/label] From Pump P-101 -> S2:OPC-1",
+    ]
+    s1 = format_text(topo, sheet_id="s1")
+    assert s1 == format_text(topo, sheet_id="PID-001") and "[S2/" not in s1 and "[S1/note]" in s1
+    assert format_text(topo, find=["no-such-word"]) == "No matching sheet text."
+
+
+def test_trips(topo):
+    assert format_trips(topo).splitlines() == [
+        "Instruments (1):",
+        "  LICSA-101 (loop=101, SIL 2, CentralLocation)",
+        "    watches: T-101.N3",
+        "    acts on: FV-101 (FailClose)",
+        "Actuated valves (1):",
+        "  S1:FV-101 globe valve: fail=FailClose, by S1:LICSA-101",
+        "Interlocks, plant.pid.json (1):",
+        "  I-101: Low-Low Level Trip (SIL 2, setpoint=10% level, active in hand)",
+        "    trigger: LICSA-101 (LL)",
+        "    action: FV-101 -> close",
+    ]
+
+
+def test_trips_without_overlay():
+    out = format_trips(PlantTopology(load_plant(DEMO / "sheet2.xml")))
+    assert out == "No trips, switching instruments, actuated valves, or interlocks found."

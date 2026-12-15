@@ -15,6 +15,9 @@ from pidskill.formatters import (
     format_brief,
     format_info,
     format_list,
+    format_read,
+    format_text,
+    format_trips,
 )
 from pidskill.plant import PlantLookupError, load_plant
 from pidskill.topology import PlantTopology
@@ -67,6 +70,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--reach", action="store_true", help=f"List up to {MAX_REACH_FULL} items reached, not {MAX_REACH}"
     )
 
+    p_read = command(
+        "read", help="Whole sheet or plant digest in reading order: items, lines, instruments, notes"
+    )
+    p_read.add_argument("path")
+    p_read.add_argument("--sheet", default=None, help="Limit to one sheet id or drawing number")
+
+    p_text = command("text", help="Sheet notes, title block, and labels")
+    p_text.add_argument("path")
+    p_text.add_argument("--find", nargs="+", default=None, help="Keep text holding every word")
+    p_text.add_argument("--near", default=None, help="Keep text tied to or naming this tag or id")
+    p_text.add_argument("--sheet", default=None, help="Limit to one sheet id or drawing number")
+
+    p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
+    p_trips.add_argument("path")
+
     return parser
 
 
@@ -83,6 +101,12 @@ def _run(args: argparse.Namespace) -> int:
                 if args.brief
                 else format_about(topo, args.refs, reach=args.reach)
             )
+        elif args.command == "read":
+            print(format_read(topo, sheet_id=args.sheet))
+        elif args.command == "text":
+            print(format_text(topo, find=args.find, near=args.near, sheet_id=args.sheet))
+        elif args.command == "trips":
+            print(format_trips(topo))
         return 0
     except (FileNotFoundError, ValueError, KeyError, PlantLookupError) as exc:
         msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc

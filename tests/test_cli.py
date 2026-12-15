@@ -60,3 +60,19 @@ def test_cli_about_brief(capsys):
         "T-101: drawn, tank; S1 (PID-001)",
         "XX-999: NOT ON THE DRAWINGS",
     ]
+
+
+def test_cli_read_text_trips(capsys):
+    assert main(["read", DEMO, "--sheet", "PID-002"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("## S2 [PID-002] — Feed Cooling rev A") and "T-101" not in out
+
+    assert main(["text", DEMO, "--find", "flooded"]) == 0
+    assert capsys.readouterr().out.startswith("[S1/note] Note 1: Pump P-101 requires flooded suction")
+
+    assert main(["trips", DEMO]) == 0
+    out = capsys.readouterr().out
+    assert "  LICSA-101 (loop=101, SIL 2, CentralLocation)" in out and "  I-101: Low-Low Level Trip" in out
+
+    assert main(["text", DEMO, "--sheet", "S9"]) == 2
+    assert capsys.readouterr().err.startswith("error: Unknown sheet 'S9'")
