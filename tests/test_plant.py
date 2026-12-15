@@ -42,7 +42,6 @@ def test_multi_sheet_with_overlay(plant):
     assert [s.id for s in plant.sheets] == ["S1", "S2"]
     assert [s.drawing_number for s in plant.sheets] == ["PID-001", "PID-002"]
     assert plant.sheet("pid-002") is plant.sheets[1]
-    assert plant.off_page_links == []
 
     v202 = plant.resolve_one("V-202")
     override = plant.override_for(v202)
@@ -103,3 +102,27 @@ def test_malformed_sheet_names_the_file(tmp_path):
     (tmp_path / "sheet2.xml").write_text("<PlantModel><Equipment", encoding="utf-8")
     with pytest.raises(ValueError, match=r"^sheet2\.xml: not a readable DEXPI file \("):
         load_plant(tmp_path)
+
+
+def test_off_page_connectors_stitched_across_sheets(plant):
+    assert len(plant.off_page_links) == 1
+    link = plant.off_page_links[0]
+    assert (link.source.qualified_key, link.target.qualified_key) == ("S1:OPC1_OUT", "S2:OPC1_IN")
+    assert (link.kind, link.direction, link.origin) == ("pipe", "forward", "dexpi-ref")
+
+    external = {u.ref.qualified_key: u.reason for u in plant.unmatched_off_page}
+    assert external == {"S2:OPC_PROD": "external", "S2:OPC_CW_IN": "external", "S2:OPC_CW_OUT": "external"}
+
+    out, inlet = plant.resolve_one("S1:OPC-1"), plant.resolve_one("S2:OPC-1")
+    assert [r.qualified_key for r in plant.partners(out)] == ["S2:OPC1_IN"]
+    assert [r.qualified_key for r in plant.partners(inlet)] == ["S1:OPC1_OUT"]
+    assert plant.partners(plant.resolve_one("T-101")) == []
+
+
+def test_folder_above_the_plant_folder_loads_it(tmp_path):
+    shutil.copytree(DEMO, tmp_path / "issue" / "plant")
+    (tmp_path / "issue" / "documents").mkdir()
+    plant = load_plant(tmp_path / "issue")
+    assert plant.root == tmp_path / "issue" / "plant"
+    assert [s.id for s in plant.sheets] == ["S1", "S2"]
+    assert len(plant.off_page_links) == 1

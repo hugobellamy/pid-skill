@@ -1,6 +1,8 @@
 """Load a single- or multi-sheet DEXPI plant (plus an optional `plant.pid.json` overlay) and look up items.
 
 Keys resolve as in docs/FORMAT.md rule 4: `SHEET:ID`, `SHEET:TAG`, a bare DEXPI id, or a bare tag.
+Off-page connectors are stitched across sheets: overlay `interpage_links` first, then DEXPI connector
+references, then a profile `CrossReferenceLabel` naming the partner.
 """
 
 from __future__ import annotations
@@ -8,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import warnings
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,8 +22,17 @@ from pydexpi.pydexpi_classes.pydexpi_classes import EngineeringModel, PlantModel
 from pydexpi.query.index import ModelIndex
 from pydexpi.toolkits.display_name import get_display_name, get_tag
 
-from pidskill.overlay import OVERLAY_FILENAME, ItemOverride, PipingSpec, PlantOverlay, SheetSpec, load_overlay
-from pidskill.values import clean_value, object_tag
+from pidskill.overlay import (
+    OVERLAY_FILENAME,
+    InterpageLink,
+    ItemOverride,
+    PipingSpec,
+    PlantOverlay,
+    SheetSpec,
+    load_overlay,
+)
+from pidskill.roles import HELD_CLASS, held_class
+from pidskill.values import clean_value, collect_label_tags, object_tag
 
 
 class PlantLookupError(LookupError):
@@ -67,7 +79,10 @@ class ItemRef:
     @property
     def display_name(self) -> str:
         tag = self.tag
-        return f"{tag} ({self.dexpi_type})" if tag else get_display_name(self.obj)
+        if not tag:
+            return get_display_name(self.obj)
+        held = held_class(self.obj)
+        return f"{tag} ({self.dexpi_type}" + (f"; drawn as {held}, no DEXPI class" if held else "") + ")"
 
 
 @dataclass
@@ -81,6 +96,9 @@ class Sheet:
     load_errors: tuple[ErrorRegistryEntry, ...] = ()
     load_log: tuple[str, ...] = ()
     spec: SheetSpec | None = None
+    # Profile properties (names with a `/`, e.g. `acme/CrossReferenceLabel`) pyDEXPI drops while loading,
+    # read from the XML: `{object id: {property name without its prefix: string value}}`.
+    profile_data: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def objects(self) -> list[PyDexpiBaseModel]:
         """Every object in the sheet's model, without the `PersistentIdentifier` records themselves."""
@@ -130,6 +148,17 @@ class OffPageLink:
     notes: str | None = None
 
 
+@dataclass(frozen=True)
+class UnmatchedConnector:
+    """An off-page connector not joined to another in the loaded sheets."""
+
+    ref: ItemRef
+    connector_number: str | None
+    referenced_drawing: str | None
+    referenced_connector: str | None
+    reason: str  # "external" | "missing_target" | "ambiguous"
+
+
 @dataclass
 class Plant:
     """A loaded plant: one pyDEXPI model per sheet, plus the optional overlay."""
@@ -140,9 +169,16 @@ class Plant:
     overlay: PlantOverlay | None = None
     overlay_path: Path | None = None
     off_page_links: list[OffPageLink] = field(default_factory=list)
+    unmatched_off_page: list[UnmatchedConnector] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._sheets_by_id: dict[str, Sheet] = {s.id: s for s in self.sheets}
+        for s in self.sheets:
+            collect_label_tags(s.model)
+            for obj in s.objects() if s.profile_data else ():
+                held = s.profile_data.get(obj.id, {}).get("unclassified")
+                if held:
+                    HELD_CLASS[obj] = held
         self._build_lookup_tables()
         self._overrides: dict[str, ItemOverride] = {}
         for key, override in (self.overlay.overrides if self.overlay else {}).items():
@@ -334,6 +370,30 @@ def _discover_sheet_files(directory: Path) -> list[Path]:
     ]
 
 
+def _profile_data(path: Path) -> dict[str, dict[str, str]]:
+    """`{object id: {name: value}}` for each `<Data property="prefix/Name"><String>` directly on an Object."""
+    if path.suffix.lower() != ".xml":
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    stack: list[str | None] = []
+    try:
+        for event, el in ET.iterparse(path, events=("start", "end")):
+            if el.tag == "Object":
+                if event == "start":
+                    stack.append(el.get("id"))
+                else:
+                    stack.pop()
+                    el.clear()
+            elif event == "end" and el.tag == "Data" and stack and stack[-1]:
+                prop = el.get("property") or ""
+                val = el.find("String")
+                if "/" in prop and val is not None and val.text and val.text.strip():
+                    out.setdefault(stack[-1], {})[prop.rsplit("/", 1)[1]] = val.text.strip()
+    except ET.ParseError:
+        pass
+    return out
+
+
 def _load_sheet(sheet_id: str, path: Path, spec: SheetSpec | None, *, strict: bool) -> Sheet:
     report, log = _load_dexpi_file(path, strict=strict)
     return Sheet(
@@ -344,6 +404,7 @@ def _load_sheet(sheet_id: str, path: Path, spec: SheetSpec | None, *, strict: bo
         load_errors=tuple(report.errors),
         load_log=log,
         spec=spec,
+        profile_data=_profile_data(path),
     )
 
 
@@ -363,6 +424,15 @@ def load_plant(path: str | Path, *, strict: bool = False) -> Plant:
     p = Path(path).resolve()
     if not p.exists():
         raise FileNotFoundError(f"Path does not exist: {p}")
+    if p.is_dir() and not (p / OVERLAY_FILENAME).is_file() and not _discover_sheet_files(p):
+        # a folder holding the plant folder (an issue with `documents/` and `plant/`): load the one below
+        below = sorted(q for q in p.rglob(OVERLAY_FILENAME) if len(q.relative_to(p).parts) <= 4)
+        if len(below) == 1:
+            return load_plant(below[0], strict=strict)
+        if below:
+            raise FileNotFoundError(
+                f"Several plant folders below {p}: {', '.join(str(q.parent) for q in below)}"
+            )
     if p.is_dir() and (p / OVERLAY_FILENAME).is_file():
         p = p / OVERLAY_FILENAME
 
@@ -391,4 +461,139 @@ def load_plant(path: str | Path, *, strict: bool = False) -> Plant:
         or next((s.project_name for s in sheets if s.project_name), None)
         or (root.name if overlay_path or p.is_dir() else p.stem)
     )
-    return Plant(name=name, root=root, sheets=sheets, overlay=overlay, overlay_path=overlay_path)
+    plant = Plant(name=name, root=root, sheets=sheets, overlay=overlay, overlay_path=overlay_path)
+    _stitch_off_page_connectors(plant)
+    return plant
+
+
+_CROSS_REF = "CrossReferenceLabel"
+_BY_NUMBER = (pc.PipeOffPageConnectorReferenceByNumber, pc.SignalOffPageConnectorReferenceByNumber)
+_BY_OBJECT = (pc.PipeOffPageConnectorObjectReference, pc.SignalOffPageConnectorObjectReference)
+
+
+def _connector_kind(obj: Any) -> str | None:
+    if isinstance(obj, pc.PipeOffPageConnector):
+        return "pipe"
+    if isinstance(obj, pc.SignalOffPageConnector):
+        return "signal"
+    return None
+
+
+def _connector_number(obj: Any) -> str | None:
+    return clean_value(
+        getattr(obj, "pipeConnectorNumber", None) or getattr(obj, "signalConnectorNumber", None)
+    )
+
+
+def _orient_pair(a: ItemRef, b: ItemRef) -> tuple[ItemRef, ItemRef, str]:
+    """Order a pair of pipe off-page connectors FlowOut -> FlowIn when the classes say so."""
+    if isinstance(a.obj, pc.FlowOutPipeOffPageConnector) and isinstance(b.obj, pc.FlowInPipeOffPageConnector):
+        return a, b, "forward"
+    if isinstance(b.obj, pc.FlowOutPipeOffPageConnector) and isinstance(a.obj, pc.FlowInPipeOffPageConnector):
+        return b, a, "forward"
+    return a, b, "undirected"
+
+
+def _partner_by_label(
+    plant: Plant,
+    ref: ItemRef,
+    kind: str,
+    label: str,
+    by_number: dict[tuple[str, str], list[ItemRef]],
+    used: set[str],
+) -> ItemRef | None:
+    """The one connector of the same kind on another sheet whose id, or else whose number, is *label*."""
+    cands = [
+        r
+        for r in plant._by_id.get(label, [])
+        if r.sheet_id != ref.sheet_id and _connector_kind(r.obj) == kind
+    ]
+    if not cands:
+        cands = [r for r in by_number.get((kind, label.lower()), []) if r.sheet_id != ref.sheet_id]
+    cands = [r for r in cands if r.qualified_key not in used]
+    return cands[0] if len(cands) == 1 else None
+
+
+def _overlay_link(plant: Plant, link: InterpageLink) -> OffPageLink | None:
+    src = plant.resolve_key_one(f"{link.from_ref.sheet}:{link.from_ref.id}")
+    tgt = plant.resolve_key_one(f"{link.to_ref.sheet}:{link.to_ref.id}")
+    if src is None or tgt is None:
+        return None
+    return OffPageLink(src, tgt, link.kind, link.direction, origin="overlay", notes=link.notes)
+
+
+def _stitch_off_page_connectors(plant: Plant) -> None:
+    """Join off-page connectors: overlay links, then DEXPI references, then profile cross-reference labels.
+
+    Connectors left over (referencing a drawing not loaded, or nothing at all) go to `unmatched_off_page`.
+    """
+    links: list[OffPageLink] = []
+    used: set[str] = set()
+
+    def join(a: ItemRef, b: ItemRef, kind: str, origin: str) -> None:
+        src, tgt, direction = _orient_pair(a, b)
+        links.append(OffPageLink(src, tgt, kind, direction, origin=origin))
+        used.update((a.qualified_key, b.qualified_key))
+
+    for overlay_link in plant.overlay.interpage_links if plant.overlay else ():
+        link = _overlay_link(plant, overlay_link)
+        if link is not None:
+            links.append(link)
+            used.update((link.source.qualified_key, link.target.qualified_key))
+
+    sheets_by_drawing: dict[str, list[str]] = {}
+    for s in plant.sheets:
+        for alias in dict.fromkeys((s.id.lower(), s.drawing_number.lower())):
+            sheets_by_drawing.setdefault(alias, []).append(s.id)
+
+    connectors: list[tuple[ItemRef, str, str | None]] = []
+    by_number: dict[tuple[str, str], list[ItemRef]] = {}
+    for s in plant.sheets:
+        for obj in s.objects():
+            kind = _connector_kind(obj)
+            if kind is None:
+                continue
+            ref, num = plant.make_ref(s.id, obj), _connector_number(obj)
+            connectors.append((ref, kind, num))
+            if num:
+                by_number.setdefault((kind, num.lower()), []).append(ref)
+
+    unmatched: list[UnmatchedConnector] = []
+    for ref, kind, num in connectors:
+        if ref.qualified_key in used:
+            continue
+        cref = getattr(ref.obj, "connectorReference", None)
+        if isinstance(cref, _BY_OBJECT) and cref.referencedConnector is not None:
+            partner = plant.get_by_qualified(ref.sheet_id, cref.referencedConnector.id)
+            if partner is not None and partner.qualified_key not in used:
+                join(ref, partner, kind, "dexpi-ref")
+                continue
+        ref_dwg = clean_value(cref.referencedDrawingNumber) if isinstance(cref, _BY_NUMBER) else None
+        ref_num = clean_value(cref.referencedConnectorNumber) if isinstance(cref, _BY_NUMBER) else None
+
+        label = plant.sheet(ref.sheet_id).profile_data.get(ref.object_id, {}).get(_CROSS_REF)
+        if label and not (ref_dwg and ref_num):
+            partner = _partner_by_label(plant, ref, kind, label, by_number, used)
+            if partner is not None:
+                join(ref, partner, kind, "cross-reference")
+                continue
+
+        target_sheets = sheets_by_drawing.get(ref_dwg.lower(), []) if ref_dwg and ref_num else []
+        if not target_sheets:
+            unmatched.append(UnmatchedConnector(ref, num, ref_dwg, ref_num, reason="external"))
+            continue
+        cands = [
+            c
+            for c in by_number.get((kind, ref_num.lower()), [])
+            if c.sheet_id in target_sheets
+            and c.qualified_key != ref.qualified_key
+            and c.qualified_key not in used
+        ]
+        if len(cands) == 1:
+            join(ref, cands[0], kind, "dexpi-ref")
+        else:
+            reason = "ambiguous" if cands else "missing_target"
+            unmatched.append(UnmatchedConnector(ref, num, ref_dwg, ref_num, reason=reason))
+
+    plant.off_page_links = links
+    plant.unmatched_off_page = unmatched
