@@ -1,0 +1,38 @@
+{
+  "format": "pid-overlay@1",
+  "sheets": [
+    {"id": "S1", "dexpi": "sheet1.xml"},
+    {"id": "S2", "dexpi": "sheet2.xml"}
+  ],
+  "piping_specs": {
+    "CS-150": {
+      "material": "SA-106 Gr B",
+      "rating": "Class 150",
+      "design_pressure": {"value": 19.6, "unit": "barg"},
+      "design_temperature": {"value": 200, "unit": "degC"}
+    },
+    "CW-150": {
+      "material": "Carbon Steel",
+      "rating": "Class 150",
+      "design_pressure": {"value": 10.0, "unit": "barg"},
+      "design_temperature": {"value": 80, "unit": "degC"}
+    }
+  },
+  "overrides": {
+    "S1:V101": {"normal_position": "open"},
+    "S1:SEG101": {"operating_pressure": {"value": 1.2, "unit": "barg"}},
+    "S1:SEG102": {"operating_pressure": {"value": 5.5, "unit": "barg"}},
+    "S2:V201": {"normal_position": "open"},
+    "S2:V202": {"normal_position": "open", "locked_state": "car_seal_open"}
+  },
+  "interlocks": [
+    {
+      "id": "I-101",
+      "name": "Low-Low Level Trip",
+      "triggers": [{"ref": "S1:PIF101", "setpoint": "10% level", "condition": "LL"}],
+      "actions": [{"target": "S1:FV101", "action": "close"}],
+      "sil": "SIL 2",
+      "active_in_hand": true
+    }
+  ]
+}
