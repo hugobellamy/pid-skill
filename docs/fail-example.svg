@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pidview schematic" viewBox="0 78 1740 416" width="1740" height="416"><style>
+.pidview{--ink:#1f2937;--paper:#fff;--muted:#6b7280;--pipe:#4b5563;--halo:.14;
+ font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}
+@media (prefers-color-scheme:dark){
+ .pidview{--ink:#e5e7eb;--paper:#111827;--muted:#9ca3af;--pipe:#9ca3af;--halo:.24}}
+.pidview .paper{fill:var(--paper)} .pidview text{fill:var(--ink)} .pidview .node{cursor:pointer}
+.pidview .s{fill:var(--paper);stroke:var(--ink);stroke-width:1.6} .pidview .f{fill:var(--ink)}
+.pidview .edge{fill:none;stroke:var(--pipe);stroke-width:1.6} .pidview .offpage{stroke-dasharray:6 4}
+.pidview .signal{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}
+.pidview .tag{font-size:11px;font-weight:600;text-anchor:middle}
+.pidview .itag{font-size:8px;text-anchor:middle}
+.pidview .lnum{font-size:9px;fill:var(--muted);font-family:ui-monospace,Menlo,monospace}
+.pidview .badge rect{fill:var(--paper);stroke:var(--muted);stroke-width:.8}
+.pidview .badge text{font-size:9px}
+.pidview .title{font-size:17px;font-weight:700} .pidview .note{font-size:12px;fill:var(--muted)}
+.pidview .legend text{font-size:11px}
+.pidview .m-target .halo{stroke:#2563eb;fill:#2563eb;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-target{stroke:#2563eb;stroke-width:3.5}
+.pidview .m-route .halo{stroke:#2563eb;fill:#2563eb;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-route{stroke:#2563eb;stroke-width:3.5}
+.pidview .m-close .halo{stroke:#dc2626;fill:#dc2626;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-close{stroke:#dc2626;stroke-width:3.5}
+.pidview .m-passed .halo{stroke:#8b95a5;fill:#8b95a5;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-passed{stroke:#8b95a5;stroke-width:3.5}
+.pidview .m-trapped .halo{stroke:#d97706;fill:#d97706;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-trapped{stroke:#d97706;stroke-width:3.5}
+.pidview .m-relief .halo{stroke:#16a34a;fill:#16a34a;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-relief{stroke:#16a34a;stroke-width:3.5}
+.pidview .m-open .halo{stroke:#7c3aed;fill:#7c3aed;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-open{stroke:#7c3aed;stroke-width:3.5}
+.pidview .m-reached .halo{stroke:#0d9488;fill:#0d9488;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-reached{stroke:#0d9488;stroke-width:3.5}
+.pidview .m-stop .halo{stroke:#dc2626;fill:#dc2626;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-stop{stroke:#dc2626;stroke-width:3.5}
+.pidview .m-against .halo{stroke:#d97706;fill:#d97706;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-against{stroke:#d97706;stroke-width:3.5}
+.pidview .m-failed .halo{stroke:#ea580c;fill:#ea580c;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-failed{stroke:#ea580c;stroke-width:3.5}
+.pidview .m-blocked .halo{stroke:#dc2626;fill:#dc2626;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-blocked{stroke:#dc2626;stroke-width:3.5}
+.pidview .m-relieved .halo{stroke:#16a34a;fill:#16a34a;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-relieved{stroke:#16a34a;stroke-width:3.5}
+.pidview .m-vented .halo{stroke:#0284c7;fill:#0284c7;fill-opacity:var(--halo);stroke-width:2.5}.pidview .e-vented{stroke:#0284c7;stroke-width:3.5}
+</style>
+<rect class="paper" width="1740" height="494.00"/>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--pipe)"/></marker></defs>
+<g transform="translate(0,99.0)">
+<path class="edge" d="M100.0,130.0 H158.5 V65.0 H217.0" marker-end="url(#arrow)" data-edge="S1:PIPE101A"/>
+<text class="lnum" x="162.50" y="93.50">L-101</text>
+<path class="edge" d="M243.0,65.0 H301.5 V130.0 H360.0" marker-end="url(#arrow)" data-edge="S1:PIPE101B"/>
+<path class="edge" d="M400.0,130.0 H458.5 V130.0 H517.0" marker-end="url(#arrow)" data-edge="S1:PIPE102A"/>
+<text class="lnum" x="462.50" y="126.00">L-102</text>
+<path class="edge" d="M543.0,130.0 H605.0 V130.0 H667.0" marker-end="url(#arrow)" data-edge="S1:PIPE102B"/>
+<path class="edge" d="M693.0,130.0 H751.5 V130.0 H810.0" marker-end="url(#arrow)" data-edge="S1:PIPE102C"/>
+<path class="edge" d="M100.0,130.0 H158.5 V195.0 H217.0" data-edge="S1:PIPE103A"/>
+<text class="lnum" x="162.50" y="158.50">L-103-REL</text>
+<path class="edge" d="M1000.0,130.0 H1058.5 V65.0 H1117.0" marker-end="url(#arrow)" data-edge="S2:PIPE201A"/>
+<text class="lnum" x="1062.50" y="93.50">L-201</text>
+<path class="edge" d="M1143.0,65.0 H1201.5 V130.0 H1260.0" marker-end="url(#arrow)" data-edge="S2:PIPE201B"/>
+<path class="edge" d="M1300.0,130.0 H1358.5 V65.0 H1417.0" marker-end="url(#arrow)" data-edge="S2:PIPE202A"/>
+<text class="lnum" x="1362.50" y="93.50">L-202</text>
+<path class="edge" d="M1443.0,65.0 H1501.5 V130.0 H1560.0" marker-end="url(#arrow)" data-edge="S2:PIPE202B"/>
+<path class="edge" d="M1150.0,195.0 H1205.0 V130.0 H1260.0" data-edge="S2:PIPE_CW1"/>
+<text class="lnum" x="1209.00" y="158.50">CW-201</text>
+<path class="edge" d="M1300.0,130.0 H1355.0 V195.0 H1410.0" data-edge="S2:PIPE_CW2"/>
+<text class="lnum" x="1359.00" y="158.50">CW-202</text>
+<path class="edge offpage" d="M850.0,130.0 H905.0 V130.0 H960.0" marker-end="url(#arrow)" data-edge="offpage:0:S1:OPC1_OUT-&gt;S2:OPC1_IN"/>
+<g class="node k-vessel m-relieved" data-key="S1:T101" transform="translate(80.0,130.0)"><rect class="halo" rx="10" x="-27" y="-37" width="54" height="74"/><rect class="s" x="-20" y="-30" width="40" height="60" rx="18"/><text class="tag" y="46">T-101</text><title>T-101 (tank)</title></g>
+<g class="node k-valve" data-key="S1:V101" transform="translate(230.0,65.0)"><path class="s" d="M-13,-8 L13,8 L13,-8 L-13,8 Z"/><text class="tag" y="24">V-101</text><g class="badge" transform="translate(9,-28)"><rect width="20" height="14" rx="7"/><text x="4" y="10">NO</text></g><title>V-101 (gate valve, NO)</title></g>
+<g class="node k-pump m-relieved" data-key="S1:P101" transform="translate(380.0,130.0)"><rect class="halo" rx="10" x="-27" y="-27" width="54" height="54"/><circle class="s" r="20"/><path class="s" d="M-7,-12 L13,0 L-7,12 Z"/><text class="tag" y="36">P-101</text><title>P-101 (centrifugal pump)</title></g>
+<g class="node k-check" data-key="S1:CV101" transform="translate(530.0,130.0)"><path class="s" d="M-13,-8 L13,8 L13,-8 L-13,8 Z"/><path class="f" d="M-13,-8 L0,0 L-13,8 Z"/><text class="tag" y="24">CV-101</text><title>CV-101 (swing check valve)</title></g>
+<g class="node k-control m-failed" data-key="S1:FV101" transform="translate(680.0,130.0)"><rect class="halo" rx="10" x="-20" y="-27" width="40" height="54"/><path class="s" d="M-13,-8 L13,8 L13,-8 L-13,8 Z"/><path class="s" d="M0,0 V-12 M-9,-12 A9,9 0 0 1 9,-12 Z"/><text class="tag" y="36">FV-101</text><g class="badge" transform="translate(9,-40)"><rect width="74" height="14" rx="7"/><text x="4" y="10">FC → closed</text></g><title>FV-101 (globe valve, FC)</title></g>
+<g class="node k-offpage" data-key="S1:OPC1_OUT" transform="translate(830.0,130.0)"><path class="s" d="M-20,-11 H8 L20,0 L8,11 H-20 Z"/><text class="tag" y="27">OPC-1</text><title>[S1] off-page &#x27;OPC-1&#x27;</title></g>
+<g class="node k-relief m-relief" data-key="S1:PSV101" transform="translate(230.0,195.0)"><rect class="halo" rx="10" x="-20" y="-29" width="40" height="58"/><path class="s" d="M-13,-8 L0,0 L-13,8 Z M-8,-13 L0,0 L8,-13 Z M0,-13 l5,-2 l-10,-3 l10,-3 l-5,-2"/><text class="tag" y="38">PSV-101</text><g class="badge" transform="translate(9,-42)"><rect width="80" height="14" rx="7"/><text x="4" y="10">set 9.5 barg</text></g><title>PSV-101 (spring loaded globe safety valve)</title></g>
+<g class="node k-offpage" data-key="S2:OPC1_IN" transform="translate(980.0,130.0)"><path class="s" d="M-20,-11 H8 L20,0 L8,11 H-20 Z"/><text class="tag" y="27">OPC-1</text><title>[S2] off-page &#x27;OPC-1&#x27;</title></g>
+<g class="node k-valve" data-key="S2:V201" transform="translate(1130.0,65.0)"><path class="s" d="M-13,-8 L13,8 L13,-8 L-13,8 Z"/><text class="tag" y="24">V-201</text><g class="badge" transform="translate(9,-28)"><rect width="20" height="14" rx="7"/><text x="4" y="10">NO</text></g><title>V-201 (ball valve, NO)</title></g>
+<g class="node k-exchanger m-vented" data-key="S2:E201" transform="translate(1280.0,130.0)"><rect class="halo" rx="10" x="-27" y="-27" width="54" height="54"/><circle class="s" r="20"/><path class="s" d="M-20,0 L-10,-9 L0,9 L10,-9 L20,0"/><text class="tag" y="36">E-201</text><title>E-201 (tubular heat exchanger)</title></g>
+<g class="node k-valve" data-key="S2:V202" transform="translate(1430.0,65.0)"><path class="s" d="M-13,-8 L13,8 L13,-8 L-13,8 Z"/><text class="tag" y="24">V-202</text><g class="badge" transform="translate(9,-28)"><rect width="50" height="14" rx="7"/><text x="4" y="10">NO, CSO</text></g><title>V-202 (ball valve, NO, CSO)</title></g>
+<g class="node k-offpage" data-key="S2:OPC_PROD" transform="translate(1580.0,130.0)"><path class="s" d="M-20,-11 H8 L20,0 L8,11 H-20 Z"/><text class="tag" y="27">TO-PRODUCT</text><title>[S2] off-page &#x27;TO-PRODUCT&#x27;</title></g>
+<g class="node k-offpage" data-key="S2:OPC_CW_IN" transform="translate(1130.0,195.0)"><path class="s" d="M-20,-11 H8 L20,0 L8,11 H-20 Z"/><text class="tag" y="27">CW-SUPPLY</text><title>[S2] off-page &#x27;CW-SUPPLY&#x27;</title></g>
+<g class="node k-offpage" data-key="S2:OPC_CW_OUT" transform="translate(1430.0,195.0)"><path class="s" d="M-20,-11 H8 L20,0 L8,11 H-20 Z"/><text class="tag" y="27">CW-RETURN</text><title>[S2] off-page &#x27;CW-RETURN&#x27;</title></g>
+</g>
+<g class="legend" transform="translate(24.00,394.00) scale(1.000)"><rect class="paper" x="-8" y="-16" width="300" height="102" rx="6" style="stroke:var(--muted);stroke-width:.8"/><rect x="0" y="-6" width="18" height="12" rx="3" fill="#16a34a" fill-opacity=".35" stroke="#16a34a" stroke-width="2"/><text x="26" y="4">Relief device</text><rect x="0" y="14" width="18" height="12" rx="3" fill="#ea580c" fill-opacity=".35" stroke="#ea580c" stroke-width="2"/><text x="26" y="24">Moves to its fail position</text><rect x="0" y="34" width="18" height="12" rx="3" fill="#16a34a" fill-opacity=".35" stroke="#16a34a" stroke-width="2"/><text x="26" y="44">Blocked in, relieved</text><rect x="0" y="54" width="18" height="12" rx="3" fill="#0284c7" fill-opacity=".35" stroke="#0284c7" stroke-width="2"/><text x="26" y="64">Closed in but open to a boundary</text></g>
+</svg>
