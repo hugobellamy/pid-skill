@@ -26,6 +26,7 @@ from pidskill.relief import format_relief
 from pidskill.routes import (
     format_consumers,
     format_downstream,
+    format_fail,
     format_line,
     format_path,
     format_sources,
@@ -140,6 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_relief.add_argument("path")
     p_relief.add_argument("refs", nargs="*", help="Relief devices or the items they protect (omit for all)")
 
+    p_fail = command(
+        "fail", help="Loss of instrument air/power: valves to fail positions, closed-in sections, relief"
+    )
+    p_fail.add_argument("path")
+
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
@@ -184,6 +190,8 @@ def _run(args: argparse.Namespace) -> int:
             print(format_isolation(topo, args.refs, close=args.close, positive=args.blinds))
         elif args.command == "relief":
             print(format_relief(topo, args.refs))
+        elif args.command == "fail":
+            print(format_fail(topo))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0

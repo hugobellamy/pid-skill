@@ -1,7 +1,8 @@
 """Routes through the piping: between two items (`pid path`), along one line (`pid line`), back to every
-item that can feed another (`pid sources`), and forward from an item's discharge or a supply's outlets
-(`pid downstream`). Each walks the whole plant, across sheets, and says for every valve on the way its drawn
-normal position (overlay) and lock."""
+item that can feed another (`pid sources`), forward from an item's discharge or a supply's outlets
+(`pid downstream`), and the sections a loss of instrument air or power closes in (`pid fail`). Each walks
+the whole plant, across sheets, and says for every valve on the way its drawn normal position (overlay)
+and lock."""
 
 from __future__ import annotations
 
@@ -25,8 +26,8 @@ from pidskill.neighbours import (
     short_class,
 )
 from pidskill.plant import ItemRef
-from pidskill.roles import EXCHANGER_CLASSES, MOVER_CLASSES, is_multiport_valve
-from pidskill.states import is_closed
+from pidskill.roles import DRIVER_CLASSES, EXCHANGER_CLASSES, MOVER_CLASSES, is_multiport_valve
+from pidskill.states import fail_code, is_closed
 from pidskill.topology import OpenEnd, PipeEdge, PlantTopology
 from pidskill.values import object_tag
 
@@ -659,5 +660,170 @@ def format_consumers(topo: PlantTopology, queries: list[str]) -> str:
     out.append(
         "  Where the drawing gives no flow direction a route may also run back up a process line: check any "
         "item that is not plausibly a user with `pid path`."
+    )
+    return "\n".join(out)
+
+
+# --- utility failure: valves to their fail positions -------------------------------------------------------
+
+
+def valve_states(topo: PlantTopology, failed: bool) -> dict[str, bool]:
+    """qualified key -> closed?, for every valve: its normal position, or with `failed` its fail position."""
+    out = {}
+    for s in topo.plant.sheets:
+        for obj in s.objects():
+            ref = topo.plant.make_ref(s.id, obj)
+            if not topo.roles(ref) & {"valve"} or "relief" in topo.roles(ref):
+                continue
+            closed = is_closed(topo, ref)
+            if failed:
+                code = fail_code(topo, ref)
+                if code == "FC":
+                    closed = True
+                elif code == "FO":
+                    closed = False
+            out[ref.qualified_key] = closed
+    return out
+
+
+def sections(topo: PlantTopology, closed: dict[str, bool]) -> dict[str, int]:
+    """Connected piping sections: closed valves and relief devices cut; an item joins its own connections
+    (per chamber where the drawing gives one; an exchanger with no chambers drawn keeps each side apart)."""
+    parent: dict[str, str] = {}
+
+    def find(a: str) -> str:
+        while parent.setdefault(a, a) != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    def node(ref: ItemRef, edge: PipeEdge) -> str | None:
+        k = ref.qualified_key
+        if closed.get(k) or "relief" in topo.roles(ref):
+            return None  # a cut: each side keeps its own end of it
+        owner, _ = owner_of(topo, ref)
+        ch = edge.chamber_at(k)
+        if owner.qualified_key != k or "equipment" in topo.roles(ref):
+            if ch:
+                return f"{owner.qualified_key}#{ch}"
+            if isinstance(owner.obj, (*EXCHANGER_CLASSES, *DRIVER_CLASSES)):
+                # no chambers drawn: the side by the fluid its line carries (fluid code, or the line number's
+                # service prefix), so a coil's inlet and outlet stay together and the two sides stay apart
+                fluid = edge.fluid or ((edge.line_number or "").split("-")[0] or edge.edge_id)
+                return f"{owner.qualified_key}#{fluid}"
+            return owner.qualified_key
+        return k
+
+    for e in topo.pipe_edges:
+        a, b = node(e.source, e), node(e.target, e)
+        ea, eb = f"edge:{e.edge_id}:a", f"edge:{e.edge_id}:b"
+        union(ea, eb)
+        if a:
+            union(ea, a)
+        if b:
+            union(eb, b)
+    return {k: find(k) for k in list(parent)}
+
+
+def fail_scenario(topo: PlantTopology) -> dict:
+    normal, failed = valve_states(topo, False), valve_states(topo, True)
+    changed = {k for k in failed if failed[k] != normal[k]}
+    sec = sections(topo, failed)
+    members: dict[str, set[str]] = {}
+    for k, root in sec.items():
+        members.setdefault(root, set()).add(k)
+    # what touches each section: items (by their node key prefix) and cut valves/relief at its edges
+    touch: dict[str, dict] = {}
+    for e in topo.pipe_edges:
+        for end in (e.source, e.target):
+            side = "a" if end is e.source else "b"
+            root = sec.get(f"edge:{e.edge_id}:{side}")
+            if root is None:
+                continue
+            t = touch.setdefault(root, {"items": {}, "cuts": {}, "relief": {}, "open": False})
+            k = end.qualified_key
+            owner, _ = owner_of(topo, end)
+            if "relief" in topo.roles(end):
+                t["relief"][k] = end
+            elif failed.get(k):
+                t["cuts"][k] = end
+            elif owner.qualified_key != k or "equipment" in topo.roles(end):
+                t["items"][owner.qualified_key] = owner
+            if (
+                isinstance(end.obj, OpenEnd)
+                or isinstance(end.obj, (pc.Funnel, pc.Silencer, pc.WasteGasEmitter))
+                or (
+                    isinstance(end.obj, pc.PipeOffPageConnector)
+                    and not any(x.off_page for x in topo.adj.get(k, ()))
+                )
+            ):
+                t["open"] = True
+    out = []
+    for t in touch.values():
+        newly = [v for k, v in t["cuts"].items() if k in changed]
+        if not newly or not t["items"]:
+            continue
+        items = list(t["items"].values())
+        out.append(
+            {
+                "closed_by_failure": newly,
+                "other_closed": [v for k, v in t["cuts"].items() if k not in changed],
+                "items": items,
+                "pressure": [x for x in items if isinstance(x.obj, MOVER_CLASSES)],
+                "heat": [x for x in items if isinstance(x.obj, EXCHANGER_CLASSES)],
+                "relief": list(t["relief"].values()),
+                "open": t["open"],
+            }
+        )
+    return {"changed": sorted(changed), "sections": out, "failed": failed}
+
+
+def format_fail(topo: PlantTopology) -> str:
+    r = fail_scenario(topo)
+
+    def tags(refs) -> str:
+        return ", ".join(sorted({object_tag(x.obj) or x.object_id for x in refs})) or "none"
+
+    moves = []
+    for k in r["changed"]:
+        ref = topo.plant.get_by_qualified(*k.split(":", 1))
+        if ref is not None:
+            moves.append(
+                f"{object_tag(ref.obj) or ref.object_id} -> {'closed' if r['failed'][k] else 'open'}"
+            )
+    out = [
+        "Loss of instrument air / power: every actuated valve goes to its drawn fail position (FC closed, "
+        "FO open, FL stays).",
+        f"Valves that change position ({len(moves)}): " + (", ".join(sorted(moves)) or "none"),
+        "Sections a valve closing on failure now bounds (items inside; what can raise pressure or "
+        "temperature; relief on the section):",
+    ]
+    rows = sorted(r["sections"], key=lambda s: (bool(s["relief"]) or s["open"], tags(s["items"])))
+    for s in rows:
+        flag = (
+            "open to atmosphere/boundary"
+            if s["open"]
+            else ("relieved" if s["relief"] else "BLOCKED IN, NO RELIEF")
+        )
+        out.append(f"  [{flag}] {tags(s['items'])}")
+        out.append(
+            f"      closed by the failure: {tags(s['closed_by_failure'])}"
+            + (f"; also closed: {tags(s['other_closed'])}" if s["other_closed"] else "")
+        )
+        if s["pressure"] or s["heat"]:
+            out.append(
+                f"      pressure sources: {tags(s['pressure']) if s['pressure'] else 'none'}; "
+                f"heat sources: {tags(s['heat']) if s['heat'] else 'none'}"
+            )
+        if s["relief"]:
+            out.append(f"      relief: {', '.join(describe(topo, v) for v in s['relief'])}")
+    out.append(
+        "Pumps and compressors stop on a power loss but not on an air loss; exchangers stay hot while their "
+        "heating side has heat. An exchanger with no chambers drawn is split into sides by its lines' fluid."
     )
     return "\n".join(out)

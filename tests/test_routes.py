@@ -13,8 +13,10 @@ from pidskill.roles import roles_of
 from pidskill.routes import (
     consumers,
     downstream,
+    fail_scenario,
     format_consumers,
     format_downstream,
+    format_fail,
     format_line,
     format_path,
     format_sources,
@@ -172,3 +174,21 @@ def test_consumers_flag_routes_without_check_valve(topo):
     assert "reached by a route with no check valve: E-201" in out
     out = format_consumers(topo, ["P-101"])
     assert "every route through a check valve: CV-101" in out and "no check valve: none" in out
+
+
+def test_fail_closes_fv101_and_bounds_two_sections(topo):
+    r = fail_scenario(topo)
+    assert r["changed"] == ["S1:FV101"] and r["failed"]["S1:FV101"]
+    by_items = {tuple(sorted(x.tag for x in s["items"])): s for s in r["sections"]}
+    assert set(by_items) == {("P-101", "T-101"), ("E-201",)}
+    trapped = by_items[("P-101", "T-101")]
+    assert [v.tag for v in trapped["closed_by_failure"]] == ["FV-101"]
+    assert [x.tag for x in trapped["pressure"]] == ["P-101"] and trapped["heat"] == []
+    assert [x.tag for x in trapped["relief"]] == ["PSV-101"] and not trapped["open"]
+    exch = by_items[("E-201",)]
+    assert exch["open"] and exch["relief"] == [] and [x.tag for x in exch["heat"]] == ["E-201"]
+
+    out = format_fail(topo)
+    assert "Valves that change position (1): FV-101 -> closed" in out
+    assert "  [relieved] P-101, T-101" in out and "relief: PSV-101" in out
+    assert "  [open to atmosphere/boundary] E-201" in out and "BLOCKED IN" not in out

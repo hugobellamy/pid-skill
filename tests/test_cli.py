@@ -134,6 +134,12 @@ def test_cli_isolate(capsys):
     assert "error:" in capsys.readouterr().err
 
 
+def test_cli_fail(capsys):
+    assert main(["fail", DEMO]) == 0
+    out = capsys.readouterr().out
+    assert "FV-101 -> closed" in out and "[relieved] P-101, T-101" in out
+
+
 def test_cli_relief(capsys):
     assert main(["relief", DEMO]) == 0
     out = capsys.readouterr().out
