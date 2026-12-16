@@ -7,7 +7,9 @@ import contextlib
 import io
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+from pidskill.compare import compare, format_compare
 from pidskill.formatters import (
     MAX_REACH,
     MAX_REACH_FULL,
@@ -149,6 +151,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
+    p_cmp = command(
+        "compare", help="A plant list (CSV/JSON) against the drawings: tags matched, missing, near-miss"
+    )
+    p_cmp.add_argument("path")
+    p_cmp.add_argument("list", help="Equipment, instrument, valve or relief list: CSV, or JSON")
+    p_cmp.add_argument("--sheet", nargs="+", default=None, help="Only these sheets (ids or drawing numbers)")
+    p_cmp.add_argument("--key", default=None, help="The tag column, as its heading reads (default: guessed)")
+
     p_validate = command("validate", help="Check DEXPI rules, load losses, overlay keys, off-page links")
     p_validate.add_argument("path")
 
@@ -192,6 +202,8 @@ def _run(args: argparse.Namespace) -> int:
             print(format_relief(topo, args.refs))
         elif args.command == "fail":
             print(format_fail(topo))
+        elif args.command == "compare":
+            print(format_compare(compare(plant, topo, Path(args.list), sheets=args.sheet, key=args.key)))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0

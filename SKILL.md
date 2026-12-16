@@ -25,6 +25,7 @@ A plant is one or more standard DEXPI files (DEXPI 2.0/2.0.1 XML, Proteus XML, o
 | relief: each device's set pressure, what it protects (nearest first, by chamber: jacket/annulus nozzles named), inlet-path valves not secured open, discharge; thermal reliefs (TSV/TRV) protect only their piping; given an item, devices reaching it only through a control, check or NC/LC/CSC valve are listed `Apart` as context | `pid relief PATH [DEVICE or ITEM...]` |
 | loss of instrument air / power: every actuated valve to its fail position (FC/FO; FL stays), then each section a valve closing on failure bounds, with its pressure and heat sources and relief; sections blocked in with no relief first | `pid fail PATH` |
 | trips: switching/safety instruments, actuated valves with fail actions, `plant.pid.json` interlocks | `pid trips PATH` |
+| a plant list (CSV, or JSON such as a cause & effect chart) against the drawings: tags matched, listed but not drawn, drawn but not listed (of the kinds the list holds), near-miss tags (one character off), sheet mismatches; `.xlsx` must be saved as CSV | `pid compare PATH LIST [--sheet S...] [--key COL]` |
 | check the files: pyDEXPI rules, data dropped on load, `plant.pid.json` schema and keys, unmatched off-page connectors; exit 1 on errors | `pid validate PATH` |
 
 Output over ~18,000 characters is cut with a note: narrow with `--sheet`, fewer tags, or `--full`.

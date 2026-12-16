@@ -147,3 +147,15 @@ def test_cli_relief(capsys):
 
     assert main(["relief", DEMO, "P-101"]) == 0
     assert "No relief devices found for P-101." in capsys.readouterr().out
+
+
+def test_cli_compare(capsys, tmp_path):
+    lst = tmp_path / "equipment.csv"
+    lst.write_text("tag,sheet\nT-101,1\nP-110,1\nE-201,1\nK-999,2\n")
+    assert main(["compare", DEMO, str(lst)]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Compared equipment.csv (4 rows, key 'tag') with the drawings: 2 matched.")
+    assert "P-110 (sheet 1): not drawn; the drawing has P-101 on S1 (PID-001)" in out
+    assert "E-201: sheet: list 1, drawn on S2 (PID-002)" in out
+    assert main(["compare", DEMO, str(lst), "--key", "Tag No"]) == 2
+    assert "has no column 'Tag No'" in capsys.readouterr().err
