@@ -10,8 +10,9 @@ from pydexpi.pydexpi_classes import pydexpi_classes as pc
 
 from pidskill.plant import ItemRef, load_plant
 from pidskill.roles import roles_of
-from pidskill.routes import format_line, format_path, paths
+from pidskill.routes import format_line, format_path, format_sources, paths, sources
 from pidskill.topology import PipeEdge, PlantTopology
+from pidskill.values import object_tag
 
 DEMO = Path(__file__).parent / "fixtures" / "demo_plant"
 
@@ -87,3 +88,41 @@ def test_line_across_the_other_sheet_and_locks(topo):
 def test_line_unknown_names_candidates(topo):
     assert format_line(topo, ["L-9"]) == "No single line matching 'L-9'"
     assert "candidates: L-101, L-102, L-103-REL" in format_line(topo, ["L-10"])
+
+
+def _source_tags(topo, q):
+    found = sources(topo, topo.plant.resolve_one(q))
+    return {k.split(":", 1)[1]: st for k, st in found.items()}
+
+
+def test_sources_of_exchanger_are_upstream_only(topo):
+    found = _source_tags(topo, "E-201")
+    assert set(found) == {"T101", "OPC_CW_IN"}  # not TO-PRODUCT or CW-RETURN: they are downstream
+    feed = found["T101"]
+    assert feed.closed == 0 and feed.through == ("P-101",)
+    assert feed.via == ("V-201", "FV-101", "CV-101")  # back across OPC-1 from sheet S2 to S1
+    assert feed.lines == ("L-201", "L-102", "L-101")
+    assert found["OPC_CW_IN"].lines == ("CW-201",)
+
+
+def test_sources_of_pump_skip_its_discharge(topo):
+    assert set(_source_tags(topo, "P-101")) == {"T101"}  # not E-201, which it feeds
+    assert sources(topo, topo.plant.resolve_one("T-101")) == {}
+
+
+def test_sources_without_through_stop_at_the_pump(topo):
+    found = sources(topo, topo.plant.resolve_one("E-201"), through=False)
+    assert {k.split(":", 1)[1] for k in found} == {"P101", "OPC_CW_IN"}
+
+
+def test_format_sources_puts_open_routes_first(topo, monkeypatch):
+    out = format_sources(topo, ["E-201"])
+    assert "=== items that can send fluid into E-201 through piping (2) ===" in out
+    assert "T-101 (tank) [S1]: open route; its own line's service: L" in out
+    assert "CW-SUPPLY (flow in pipe off page connector) [S2]: open route; its own line's service: CW" in out
+    assert "through P-101" in out and "TO-PRODUCT" not in out and "CW-RETURN" not in out
+
+    monkeypatch.setattr("pidskill.routes.is_closed", lambda t, r: object_tag(r.obj) == "CV-101")
+    out = format_sources(topo, ["E-201"])
+    assert out.index("CW-SUPPLY") < out.index("T-101 (tank) [S1]: only through 1 closed valve(s): CV-101")
+    assert "nothing can send fluid into it" in format_sources(topo, ["T-101"])

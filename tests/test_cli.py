@@ -94,3 +94,15 @@ def test_cli_path_and_line(capsys):
 
     assert main(["path", DEMO, "P-101", "NOPE-999"]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_cli_sources(capsys):
+    assert main(["sources", DEMO, "E-201", "P-101"]) == 0
+    out = capsys.readouterr().out
+    assert "=== items that can send fluid into E-201 through piping (2) ===" in out
+    assert "=== items that can send fluid into P-101 through piping (1) ===" in out
+    assert "CW-SUPPLY" in out and "CW-RETURN" not in out
+
+    assert main(["sources", DEMO, "E-201", "--no-through"]) == 0
+    out = capsys.readouterr().out
+    assert "P-101 (centrifugal pump) [S1]: open route" in out and "T-101" not in out

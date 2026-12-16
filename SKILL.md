@@ -18,6 +18,7 @@ A plant is one or more standard DEXPI files (DEXPI 2.0/2.0.1 XML, Proteus XML, o
 | sheet notes, title block, and labels; `--find` keeps text with every word, `--near` text tied to or naming an item | `pid text PATH [--find W...] [--near X] [--sheet S]` |
 | routes from A to B through piping (not through other equipment), tagged items in flow order with valve states (NO/NC, LO/LC/CSO/CSC, FC/FO/FL), flow direction, lines and sheets | `pid path PATH A B` |
 | one line across sheets: in-line items in order with valve states, its ends and off-page continuations, other lines joining it, normally closed and locked valves | `pid line PATH LINE...` |
+| HAZOP causes: every item that can send fluid into each ref (first upstream item on each route, through pumps, exchangers on the same side and filters; never against drawn flow or into another item's inlet), open routes before routes only through NC valves, each with its own line's service code; `--no-through` stops at machines | `pid sources PATH REF... [--no-through]` |
 | trips: switching/safety instruments, actuated valves with fail actions, `plant.pid.json` interlocks | `pid trips PATH` |
 | check the files: pyDEXPI rules, data dropped on load, `plant.pid.json` schema and keys, unmatched off-page connectors; exit 1 on errors | `pid validate PATH` |
 

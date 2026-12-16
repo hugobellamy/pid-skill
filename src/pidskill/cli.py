@@ -21,7 +21,7 @@ from pidskill.formatters import (
     format_validate,
 )
 from pidskill.plant import PlantLookupError, load_plant
-from pidskill.routes import format_line, format_path
+from pidskill.routes import format_line, format_path, format_sources
 from pidskill.topology import PlantTopology
 
 MAX_OUTPUT_CHARS = 18_000
@@ -93,6 +93,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_line.add_argument("path")
     p_line.add_argument("lines", nargs="+", help="Line numbers (or a unique part of one)")
 
+    p_sources = command(
+        "sources", help="Items that can send fluid into each ref: first upstream item per route, open or NC"
+    )
+    p_sources.add_argument("path")
+    p_sources.add_argument("refs", nargs="+", help="Tags, ids, or SHEET:ids")
+    p_sources.add_argument(
+        "--no-through",
+        dest="through",
+        action="store_false",
+        help="Stop at pumps, compressors, fans, exchangers and filters instead of passing through them",
+    )
+
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
@@ -128,6 +140,8 @@ def _run(args: argparse.Namespace) -> int:
             print(format_path(topo, args.a, args.b))
         elif args.command == "line":
             print(format_line(topo, args.lines))
+        elif args.command == "sources":
+            print(format_sources(topo, args.refs, through=args.through))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0
