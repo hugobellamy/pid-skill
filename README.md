@@ -35,3 +35,7 @@ See [docs/FORMAT.md](docs/FORMAT.md) for the folder layout and [SKILL.md](SKILL.
 ```sh
 ./dev/build-skill.sh          # builds a self-contained skill folder in build/pid/
 ```
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
