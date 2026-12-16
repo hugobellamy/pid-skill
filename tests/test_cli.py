@@ -132,3 +132,12 @@ def test_cli_isolate(capsys):
 
     assert main(["isolate", DEMO, "P-101", "--close", "V-2O1"]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+def test_cli_relief(capsys):
+    assert main(["relief", DEMO]) == 0
+    out = capsys.readouterr().out
+    assert "PSV-101 (spring loaded globe safety valve) set 9.5 barg" in out and "T-101" in out
+
+    assert main(["relief", DEMO, "P-101"]) == 0
+    assert "No relief devices found for P-101." in capsys.readouterr().out
