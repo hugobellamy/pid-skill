@@ -57,14 +57,18 @@ def documents_dir(plant: Plant) -> Path | None:
 
 
 def documents_line(plant: Plant) -> str | None:
-    """`Documents (2): datasheet.pdf (12 KB), ...`: the files beside the plant, with sizes."""
+    """`Documents (2): datasheet.pdf (12 KB), ...`: the files beside the plant, with sizes, and how to read
+    them."""
     d = documents_dir(plant)
     files = sorted(q for q in d.rglob("*") if q.is_file() and not q.name.startswith(".")) if d else []
     if not files:
         return None
     shown = [f"{q.relative_to(d)} ({max(1, round(q.stat().st_size / 1024))} KB)" for q in files[:12]]
     more = f", +{len(files) - 12} more" if len(files) > 12 else ""
-    return f"Documents ({len(files)}): {', '.join(shown)}{more}"
+    return (
+        f"Documents ({len(files)}): {', '.join(shown)}{more}\n"
+        "  Query with pid doc PATH FILE --find WORD (not cat)"
+    )
 
 
 _SUFFIX = re.compile(r"^(.*\d)([A-Z])$")

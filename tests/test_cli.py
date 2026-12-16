@@ -1,5 +1,7 @@
 """Tests for the `pid` CLI."""
 
+import json
+import shutil
 from pathlib import Path
 
 from pidskill import cli
@@ -159,3 +161,65 @@ def test_cli_compare(capsys, tmp_path):
     assert "E-201: sheet: list 1, drawn on S2 (PID-002)" in out
     assert main(["compare", DEMO, str(lst), "--key", "Tag No"]) == 2
     assert "has no column 'Tag No'" in capsys.readouterr().err
+
+
+def test_cli_diff(capsys, tmp_path):
+    new = tmp_path / "new"
+    shutil.copytree(DEMO, new)
+    (new / "sheet2.xml").write_text((new / "sheet2.xml").read_text().replace(">V-201<", ">V-299<"))
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "sop.md").write_text("Open V-201 slowly.\n")
+    assert main(["diff", DEMO, str(new), "--docs", str(docs)]) == 0
+    out = capsys.readouterr().out
+    assert "Items added, removed or changed (2): V-201, V-299" in out
+    assert "V-201 (removed or changed) is named in: sop.md" in out
+    assert main(["diff", DEMO, str(new), "--sheet", "S9"]) == 2
+    assert "Unknown sheet" in capsys.readouterr().err
+
+
+def test_cli_doc(capsys, tmp_path):
+    """An issue: plant/ beside documents/ holding a long JSON, a long CSV and a short note."""
+    shutil.copytree(DEMO, tmp_path / "plant")
+    docs = tmp_path / "documents"
+    docs.mkdir()
+    basis = {
+        "project": {"name": "Demo", "revision": "B"},
+        "equipment": [{"tag": f"T-{i}", "design_pressure": i, "service": "water tank"} for i in range(150)],
+    }
+    (docs / "design-basis.json").write_text(json.dumps(basis, indent=1))
+    (docs / "equipment-list.csv").write_text(
+        "tag,design_pressure\n" + "".join(f"T-{i},{i} barg\n" for i in range(400))
+    )
+    (docs / "note.md").write_text("# Note\nV101 stays open; FV101 fails closed.\n")
+    issue = str(tmp_path)
+
+    assert main(["doc", issue, "design-basis.json"]) == 0  # found in documents/ by name; long: an index
+    out = capsys.readouterr().out
+    assert "design-basis.json:" in out and "151 records; index (not the records):" in out
+    assert "  equipment: 150 items (tag, design_pressure, service)" in out
+    assert "    project.name: Demo" in out
+    assert "Use --find WORD [WORD ...] to search records, or --full to print all." in out
+    assert "T-42" not in out and len(out) < 1000
+
+    assert main(["doc", issue, "design-basis.json", "--find", "T-42"]) == 0
+    out = capsys.readouterr().out
+    assert "1 records containing T-42" in out and "tag=T-42; design_pressure=42" in out
+
+    assert main(["doc", issue, "design-basis.json", "--full"]) == 0
+    out = capsys.readouterr().out
+    assert "151 records (object ids" in out and "tag=T-149" in out and "index" not in out
+
+    assert main(["doc", issue, str(docs / "equipment-list.csv")]) == 0
+    out = capsys.readouterr().out
+    assert "  columns: tag, design_pressure" in out and "  rows: 400; first 5:" in out
+    assert "    T-4,4 barg" in out and "T-5," not in out
+
+    assert main(["doc", str(tmp_path / "plant"), "note.md"]) == 0  # short: whole, object ids as tags
+    assert "V-101 stays open; FV-101 fails closed." in capsys.readouterr().out
+
+    assert main(["info", issue]) == 0
+    assert "  Query with pid doc PATH FILE --find WORD (not cat)" in capsys.readouterr().out.splitlines()
+
+    assert main(["doc", issue, "missing.csv"]) == 2
+    assert "No document missing.csv (looked in" in capsys.readouterr().err

@@ -9,7 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from pidskill.compare import compare, format_compare
+from pidskill.compare import compare, format_compare, format_document, resolve_document, tag_diff
 from pidskill.formatters import (
     MAX_REACH,
     MAX_REACH_FULL,
@@ -159,6 +159,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--sheet", nargs="+", default=None, help="Only these sheets (ids or drawing numbers)")
     p_cmp.add_argument("--key", default=None, help="The tag column, as its heading reads (default: guessed)")
 
+    p_diff = command("diff", help="Two issues of a plant compared by tag: items added, removed, changed")
+    p_diff.add_argument("old", help="Older issue: DEXPI file, plant.pid.json, or folder")
+    p_diff.add_argument("new", help="Newer issue: DEXPI file, plant.pid.json, or folder")
+    p_diff.add_argument("--sheet", nargs="+", default=None, help="Only items drawn on these sheets")
+    p_diff.add_argument("--docs", default=None, help="A documents folder: which documents the changes touch")
+
+    p_doc = command(
+        "doc", help="A document (JSON/CSV/text): an index when long, else one record per line, ids as tags"
+    )
+    p_doc.add_argument("path")
+    p_doc.add_argument("file", help="The document, or its name in the plant's documents/ folder")
+    p_doc.add_argument("--find", nargs="+", default=None, help="Only records containing all these words")
+
     p_validate = command("validate", help="Check DEXPI rules, load losses, overlay keys, off-page links")
     p_validate.add_argument("path")
 
@@ -167,6 +180,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run(args: argparse.Namespace) -> int:
     try:
+        if args.command == "diff":
+            old, new = PlantTopology(load_plant(args.old)), PlantTopology(load_plant(args.new))
+            print(tag_diff(old, new, args.sheet, Path(args.docs) if args.docs else None))
+            return 0
         plant = load_plant(args.path)
         if args.command == "validate":
             text, code = format_validate(plant)
@@ -204,6 +221,8 @@ def _run(args: argparse.Namespace) -> int:
             print(format_fail(topo))
         elif args.command == "compare":
             print(format_compare(compare(plant, topo, Path(args.list), sheets=args.sheet, key=args.key)))
+        elif args.command == "doc":
+            print(format_document(plant, resolve_document(plant, args.file), args.find, args.full))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0

@@ -2,11 +2,12 @@
 PID-001; E-201 on S2 / PID-002)."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
-from pidskill.compare import _dl1, col_unit, compare, format_compare
+from pidskill.compare import _dl1, col_unit, compare, format_compare, format_document, tag_diff
 from pidskill.plant import load_plant
 from pidskill.topology import PlantTopology
 
@@ -96,3 +97,70 @@ def test_near_miss_claims_a_drawn_tag_once(topo, tmp_path):
     res = compare(topo.plant, topo, lst)
     assert len(res.near) == 1 and res.near[0].startswith("T-1011: not drawn; the drawing has T-101")
     assert res.listed_not_drawn == ["T-1012"]
+
+
+# --- pid diff / pid doc ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def revised(tmp_path) -> Path:
+    """The demo plant re-issued: V-201 retagged V-299, PSV-101 set 9.5 -> 10.5, V-101 normally closed."""
+    new = tmp_path / "new"
+    shutil.copytree(DEMO, new)
+    s2 = new / "sheet2.xml"
+    s2.write_text(s2.read_text().replace(">V-201<", ">V-299<"))
+    s1 = new / "sheet1.xml"
+    s1.write_text(s1.read_text().replace("<Double>9.5</Double>", "<Double>10.5</Double>", 1))
+    ov = new / "plant.pid.json"
+    ov.write_text(
+        ov.read_text().replace(
+            '"S1:V101": {"normal_position": "open"}', '"S1:V101": {"normal_position": "closed"}'
+        )
+    )
+    return new
+
+
+def test_tag_diff(topo, revised):
+    out = tag_diff(topo, PlantTopology(load_plant(revised)))
+    lines = out.splitlines()
+    # one line up top counts every item touched, so 'Changed (n)' is never read as all there is
+    assert lines[1] == (
+        "Items added, removed or changed (4): PSV-101, V-101, V-201, V-299 (1 added, 1 removed, 2 changed in "
+        "kind, position, pressure or lines)"
+    )
+    assert "Removed (in old only) (1): V-201 (BallValve) [S2]" in lines
+    assert "Added (in new only) (1): V-299 (BallValve) [S2]" in lines
+    assert "Changed, in both issues (2):" in lines
+    assert "  PSV-101: set pressure: 9.5 barg -> 10.5 barg" in lines
+    assert "  V-101: position: NO -> NC" in lines
+    same = tag_diff(topo, topo)
+    assert (
+        "Items added, removed or changed (0): none" in same and "Changed, in both issues (0):\n  none" in same
+    )
+    assert "V-201" not in tag_diff(topo, PlantTopology(load_plant(revised)), sheets=["S1"])
+
+
+def test_tag_diff_documents(topo, revised, tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "valve-list.csv").write_text("tag\nV-101\nV-201\nV-202\nFV-101\n")
+    (docs / "sop.md").write_text("Open V-201 slowly. Check PSV-101.\n")
+    out = tag_diff(topo, PlantTopology(load_plant(revised)), docs=docs)
+    assert "Documents to revise (under " in out
+    assert "  V-201 (removed or changed) is named in: sop.md, valve-list.csv" in out
+    assert "  PSV-101 (removed or changed) is named in: sop.md" in out
+    assert (
+        "  V-299 (added, BallValve): documents that list items of this kind (share of the other 1): " in out
+    )
+    assert "valve-list.csv (100%)" in out
+
+
+def test_document_names_object_ids(topo, tmp_path):
+    doc = {"effects": [{"id": "e1", "target": "V101", "action": "close"}, {"id": "e2", "target": "S1:P101"}]}
+    p = _write(tmp_path, "ce.json", json.dumps(doc))
+    out = format_document(topo.plant, p, ["close"])
+    assert out.splitlines() == [
+        "ce.json: 1 records containing close (object ids replaced by tags)",
+        "[effects] id=e1; target=V-101; action=close",
+    ]
+    assert "target=P-101" in format_document(topo.plant, p)

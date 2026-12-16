@@ -1,4 +1,5 @@
-"""Plant lists (`pid compare`): a CSV or JSON list's tags reconciled with the drawn plant."""
+"""Plant lists (`pid compare`): a CSV or JSON list's tags reconciled with the drawn plant; two issues of a
+plant diffed by tag (`pid diff`); a document read with the plant's tags (`pid doc`)."""
 
 from __future__ import annotations
 
@@ -13,15 +14,18 @@ from typing import Any
 
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
 
+from pidskill.formatters import documents_dir
 from pidskill.plant import ItemRef, Plant
+from pidskill.states import valve_state
 from pidskill.topology import PlantTopology
-from pidskill.values import object_tag
+from pidskill.values import clean_value, design_pressures, fmt_quantity, object_tag
 
 KEY_COLS = ("tag", "line_number", "line_no", "line", "item", "item_tag", "tag_number", "number", "id")
 COLS: dict[str, tuple[str, ...]] = {
     "sheet": ("sheet", "sheet_no", "sheet_number", "drawing", "drawing_number", "pid", "dwg"),
 }
 _FUZZY: dict[str, tuple[tuple[str, ...], ...]] = {"sheet": (("sheet",), ("drawing",), ("dwg",))}
+LINE_RE = re.compile(r"^[A-Z0-9]{1,6}-[0-9/. ]+(\"|in|mm)?-[A-Z0-9]+-[A-Z0-9]+", re.I)
 TAG_RE = re.compile(r"^[A-Z]{1,6}[0-9]*-?[A-Z0-9]+[A-Z0-9./-]*$", re.I)
 _BAD_FILE = "lists must be UTF-8 CSV or JSON (save .xlsx as CSV)"
 # pressure units a column name can carry, longest first so `mbarg` is not read as `barg`
@@ -373,3 +377,265 @@ def format_compare(res: Result) -> str:
     if not any(items for _, items in sections):
         out.append("No differences found in the columns compared.")
     return "\n".join(out)
+
+
+# --- revisions (`pid diff`) ---------------------------------------------------------------------------------
+
+
+def _line_no(num: str) -> str:
+    """A line number without the size/spec words some drawings append after a space."""
+    return num.split(" ")[0] if " " in num and LINE_RE.match(num) else num
+
+
+def _line_numbers(topo: PlantTopology, sheets: set[str] | None) -> set[str]:
+    return {
+        _line_no(e.line_number)
+        for e in topo.pipe_edges
+        if e.line_number and not e.off_page and not (sheets and e.sheet_id not in sheets)
+    }
+
+
+def _item_facts(topo: PlantTopology, refs: list[ItemRef]) -> dict[str, str]:
+    """What a revision can change about one tagged item: its class, valve state, pressures and lines."""
+    ref = _primary_ref(topo, refs)
+    facts = {"kind": ref.dexpi_type}
+    st = valve_state(topo, ref)
+    if st:
+        facts["position"] = st
+    sp = clean_value(getattr(ref.obj, "setPressureHigh", None))
+    if sp is not None:
+        facts["set pressure"] = fmt_quantity(sp) or ""
+    dps = design_pressures(ref.obj)
+    if dps:
+        facts["design pressure"] = "/".join(f"{p:g}" for p in dps) + " barg"
+    lines = sorted(
+        {_line_no(e.line_number) for r in refs for e in topo.adj.get(r.qualified_key, ()) if e.line_number}
+    )
+    if lines:
+        facts["lines"] = ", ".join(lines)
+    return facts
+
+
+_DIFF_FACTS = ("kind", "position", "set pressure", "design pressure", "lines")
+
+
+def tag_diff(
+    old: PlantTopology, new: PlantTopology, sheets: list[str] | None = None, docs: Path | None = None
+) -> str:
+    """Two issues of a plant compared item by item (by printed tag, wherever it is drawn); with `sheets`, only
+    items drawn on those sheets (ids or drawing numbers) in either issue; with `docs`, documents to revise."""
+    sa = {old.plant.sheet(x).id for x in sheets} if sheets else None
+    sb = {new.plant.sheet(x).id for x in sheets} if sheets else None
+    a, b = Drawn(old.plant, old, sa), Drawn(new.plant, new, sb)
+    skip = ("connector", "other")
+    ta = {t for t, r in a.items.items() if _primary(old, r) not in skip}
+    tb = {t for t, r in b.items.items() if _primary(new, r) not in skip}
+    la, lb = _line_numbers(old, sa), _line_numbers(new, sb)
+    out = [
+        f"Compared {len(ta)} tagged items and {len(la)} lines (old) with {len(tb)} and {len(lb)} (new), by "
+        "tag over the whole plant (an item drawn on another sheet is not a change):"
+    ]
+    removed, added = sorted(ta - tb), sorted(tb - ta)
+
+    def lab(d: Drawn, topo: PlantTopology, t: str) -> str:
+        refs = d.items[t]
+        return (
+            f"{t} ({_primary_ref(topo, refs).dexpi_type}) [{', '.join(sorted({r.sheet_id for r in refs}))}]"
+        )
+
+    changed: dict[str, str] = {}
+    for t in sorted(ta & tb):
+        fa, fb = _item_facts(old, a.items[t]), _item_facts(new, b.items[t])
+        diffs = [f"{k}: {fa.get(k, '-')} -> {fb.get(k, '-')}" for k in _DIFF_FACTS if fa.get(k) != fb.get(k)]
+        if diffs:
+            changed[t] = "; ".join(diffs)
+    every = sorted({*removed, *added, *changed})
+    counts = (
+        f" ({len(added)} added, {len(removed)} removed, {len(changed)} changed in kind, position, pressure "
+    )
+    out.append(
+        f"Items added, removed or changed ({len(every)}): {', '.join(every) or 'none'}"
+        + (counts + "or lines)" if every else "")
+    )
+    out.append(
+        f"Removed (in old only) ({len(removed)}): " + ("; ".join(lab(a, old, t) for t in removed) or "none")
+    )
+    out.append(f"Added (in new only) ({len(added)}): " + ("; ".join(lab(b, new, t) for t in added) or "none"))
+    out.append(f"Changed, in both issues ({len(changed)}):")
+    out += [f"  {t}: {d}" for t, d in changed.items()] or ["  none"]
+    gone, new_lines = sorted(la - lb), sorted(lb - la)
+    if gone or new_lines:
+        out.append(
+            f"Line numbers only in old: {', '.join(gone) or 'none'}; "
+            f"only in new: {', '.join(new_lines) or 'none'}"
+        )
+    out.append(
+        "'lines' changes mean the item is now connected to other line numbers (moved, or its line changed)."
+    )
+    if docs:
+        out += document_impact(new, b, docs, removed + list(changed), added)
+    return "\n".join(out)
+
+
+def _names(text: str, tag: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9-]){re.escape(tag)}(?![A-Za-z0-9])", text) is not None
+
+
+def document_impact(
+    topo: PlantTopology, drawn: Drawn, docs: Path, named: list[str], added: list[str]
+) -> list[str]:
+    """Documents in `docs` (recursively) to revise: those naming a removed or changed tag, and for an added
+    item, the documents that list most other drawn items of its kind (its DEXPI class)."""
+    if not docs.is_dir():
+        raise FileNotFoundError(f"No documents folder {docs}")
+    files = sorted(p for p in docs.rglob("*") if p.is_file() and p.suffix.lower() in _DOC_EXTS)
+    texts = {str(p.relative_to(docs)): p.read_text(encoding="utf-8", errors="replace") for p in files}
+    out = [f"Documents to revise (under {docs}):"]
+    for t in named:
+        hits = [d for d, tx in texts.items() if _names(tx, t)]
+        out.append(f"  {t} (removed or changed) is named in: {', '.join(hits) or 'no document'}")
+    for t in added:
+        kind = _primary_ref(topo, drawn.items[t]).dexpi_type
+        same_kind = [x for x, r in drawn.items.items() if x != t and _primary_ref(topo, r).dexpi_type == kind]
+        letters = t.split("-")[0]
+        same_letters = [x for x in same_kind if x.split("-")[0] == letters]
+        siblings = (same_letters if len(same_letters) >= 3 else same_kind)[:30]
+        if not siblings:
+            out.append(f"  {t} (added, {kind}): no other item of its kind to find its lists by")
+            continue
+        share = {d: sum(_names(tx, x) for x in siblings) / len(siblings) for d, tx in texts.items()}
+        lists = [f"{d} ({v:.0%})" for d, v in sorted(share.items(), key=lambda kv: -kv[1]) if v >= 0.5]
+        out.append(
+            f"  {t} (added, {kind}): documents that list items of this kind (share of the other "
+            f"{len(siblings)}): {', '.join(lists) or 'none above 50%'}"
+        )
+    return out
+
+
+# --- reading a document with the plant's names (`pid doc`) -------------------------------------------------
+
+# a document longer than this prints as an index unless --find or --full is given
+DOC_INDEX_BYTES = 4096
+_DOC_EXTS = (".csv", ".json", ".md", ".txt")
+_ID_RE = re.compile(r"\b(?:S\d+:)?[A-Za-z_][\w.-]*\b")
+
+
+def resolve_document(plant: Plant, file: str) -> Path:
+    """`file` as given, else by that name (or path) under the plant's `documents/` folder."""
+    p = Path(file)
+    if p.is_file():
+        return p
+    d = documents_dir(plant)
+    if d is not None:
+        for q in (d / file, *sorted(d.rglob(p.name))):
+            if q.is_file():
+                return q
+    raise FileNotFoundError(f"No document {file}" + (f" (looked in {d} too)" if d else ""))
+
+
+def _flat_record(o: Any, prefix: str = "") -> list[str]:
+    if isinstance(o, dict):
+        if "value" in o and set(o) <= {"value", "unit"}:
+            return [f"{prefix}={_flat(o)}" if prefix else _flat(o)]
+        return [x for k, v in o.items() for x in _flat_record(v, f"{prefix}.{k}" if prefix else str(k))]
+    if isinstance(o, list):
+        if all(not isinstance(x, (dict, list)) for x in o):
+            return [f"{prefix}=[{', '.join(str(x) for x in o)}]"]
+        return [y for i, x in enumerate(o) for y in _flat_record(x, f"{prefix}[{i}]")]
+    return [f"{prefix}={o}"] if o not in (None, "") else []
+
+
+def document_lines(path: Path) -> list[str]:
+    """One line per record: each object in a JSON list (with its list's key), each CSV row, each text line."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if path.suffix.lower() != ".json":
+        return [ln for ln in text.splitlines() if ln.strip()]
+    lines: list[str] = []
+
+    def walk(o: Any, where: str) -> None:
+        if isinstance(o, list) and o and all(isinstance(x, dict) for x in o):
+            lines.extend(f"[{where}] " + "; ".join(_flat_record(x)) for x in o)
+        elif isinstance(o, dict):
+            scalars = {k: v for k, v in o.items() if not isinstance(v, (dict, list))}
+            if scalars:
+                lines.append(f"[{where or '-'}] " + "; ".join(f"{k}={v}" for k, v in scalars.items()))
+            for k, v in o.items():
+                if isinstance(v, (dict, list)):
+                    walk(v, f"{where}.{k}" if where else k)
+        elif isinstance(o, list):
+            for i, x in enumerate(o):
+                walk(x, f"{where}[{i}]")
+
+    walk(json.loads(text), "")
+    return lines
+
+
+def _cap_text(text: str, n: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= n else text[: n - 3] + "..."
+
+
+def _shape(v: Any) -> str:
+    if isinstance(v, list):
+        keys = list(dict.fromkeys(k for x in v[:20] if isinstance(x, dict) for k in x))
+        more = ", ..." if len(keys) > 8 else ""
+        return f"{len(v)} items" + (f" ({', '.join(keys[:8])}{more})" if keys else "")
+    if isinstance(v, dict):
+        return f"{len(v)} keys"
+    return _cap_text(str(v), 60)
+
+
+def _doc_index(path: Path) -> list[str]:
+    """The shape of a long document: JSON sections with their item counts and fields, a CSV's columns, row
+    count and first rows, a text's headings."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    suffix = path.suffix.lower()
+    out: list[str] = []
+    if suffix == ".json":
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            return [f"  (top level) {_shape(data)}"]
+        for k, v in data.items():
+            out.append(f"  {k}: {_shape(v)}")
+            if isinstance(v, dict):  # one level down: the sections of a section
+                sub = list(v.items())
+                out += [f"    {k}.{k2}: {_shape(v2)}" for k2, v2 in sub[:12]]
+                if len(sub) > 12:
+                    out.append(f"    ... {len(sub) - 12} more keys")
+    elif suffix == ".csv":
+        rows = list(csv.reader(text.splitlines()))
+        if rows:
+            out.append(f"  columns: {', '.join(rows[0])}")
+            out.append(f"  rows: {len(rows) - 1}; first {min(5, len(rows) - 1)}:")
+            out += [f"    {_cap_text(','.join(r), 160)}" for r in rows[1:6]]
+    else:
+        lines = text.splitlines()
+        heads = [ln.strip() for ln in lines if ln.lstrip().startswith("#")]
+        out.append(f"  {len(lines)} lines" + ("; headings:" if heads else "; first lines:"))
+        out += [f"    {_cap_text(h, 120)}" for h in (heads[:40] or [ln for ln in lines if ln.strip()][:10])]
+    return out
+
+
+def format_document(plant: Plant, path: Path, find: list[str] | None = None, full: bool = False) -> str:
+    """A long document as an index; else (or with `find`/`full`) one record per line, DEXPI object ids
+    (`V101`, `S1:V101`) replaced by the tags they carry; `find` keeps records holding every word."""
+    size = path.stat().st_size
+    if not find and not full and size > DOC_INDEX_BYTES:
+        return "\n".join(
+            [
+                f"{path.name}: {round(size / 1024)} KB, {len(document_lines(path))} records; "
+                "index (not the records):",
+                *_doc_index(path),
+                "Use --find WORD [WORD ...] to search records, or --full to print all.",
+            ]
+        )
+
+    def tag_for(m: re.Match) -> str:
+        refs = plant._by_id.get(m.group(0).split(":", 1)[-1])
+        return (object_tag(refs[0].obj) or m.group(0)) if refs else m.group(0)
+
+    out = [_ID_RE.sub(tag_for, ln) for ln in document_lines(path)]
+    if find:
+        out = [ln for ln in out if all(w.lower() in ln.lower() for w in find)]
+    head = f"{path.name}: {len(out)} records" + (f" containing {' '.join(find)}" if find else "")
+    return "\n".join([head + " (object ids replaced by tags)", *out])

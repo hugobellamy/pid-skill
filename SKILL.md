@@ -26,6 +26,8 @@ A plant is one or more standard DEXPI files (DEXPI 2.0/2.0.1 XML, Proteus XML, o
 | loss of instrument air / power: every actuated valve to its fail position (FC/FO; FL stays), then each section a valve closing on failure bounds, with its pressure and heat sources and relief; sections blocked in with no relief first | `pid fail PATH` |
 | trips: switching/safety instruments, actuated valves with fail actions, `plant.pid.json` interlocks | `pid trips PATH` |
 | a plant list (CSV, or JSON such as a cause & effect chart) against the drawings: tags matched, listed but not drawn, drawn but not listed (of the kinds the list holds), near-miss tags (one character off), sheet mismatches; `.xlsx` must be saved as CSV | `pid compare PATH LIST [--sheet S...] [--key COL]` |
+| two issues of a plant compared by tag (wherever drawn): items added, removed, changed (kind, valve position, set/design pressure, lines), line numbers gone or new; `--docs` names the documents that mention each removed or changed tag, and for an added item the lists holding most items of its kind | `pid diff OLD NEW [--sheet S...] [--docs DIR]` |
+| a document (JSON/CSV/text, or its name in the plant's `documents/`): an index when over 4 KB, else one record per line with DEXPI object ids shown as tags; `--find` keeps records with every word, `--full` prints all records | `pid doc PATH FILE [--find W...] [--full]` |
 | check the files: pyDEXPI rules, data dropped on load, `plant.pid.json` schema and keys, unmatched off-page connectors; exit 1 on errors | `pid validate PATH` |
 
 Output over ~18,000 characters is cut with a note: narrow with `--sheet`, fewer tags, or `--full`.
