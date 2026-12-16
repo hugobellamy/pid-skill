@@ -1,4 +1,4 @@
-"""`pid view` part 1: workflow views, flow-ordered layout, and the schematic SVG on the demo plant."""
+"""`pid view`: workflow views, flow-ordered layout, the schematic SVG and the annotated drawing."""
 
 import html
 import re
@@ -10,7 +10,7 @@ import pytest
 from pidskill.plant import PlantLookupError, load_plant
 from pidskill.topology import PlantTopology
 from pidskill.values import object_tag
-from pidskill.visual import WORKFLOWS, build_view, kind, layout, schematic_svg
+from pidskill.visual import WORKFLOWS, build_view, drawing_svg, kind, layout, schematic_svg
 
 DEMO = Path(__file__).parent / "fixtures" / "demo_plant"
 SVG = "{http://www.w3.org/2000/svg}"
@@ -160,3 +160,65 @@ def test_a_hostile_plant_name_stays_text():
     svg = schematic_svg(topo, build_view(topo, "isolate", ["P-101"]))
     root = ET.fromstring(svg)
     assert root.find(f"{SVG}text").text.startswith('Unit <1> & "two"')
+
+
+# --- drawing: the sheet's own DEXPI Diagram, marked ---------------------------------------------------------
+
+
+def _routes(svg: str) -> dict[str, str]:
+    return dict(re.findall(r'<polyline class="e-route" points="([^"]+)"[^>]*data-edge="([^"]+)"', svg))
+
+
+def test_drawing_isolate_on_the_sheet_as_drawn(topo):
+    v = build_view(topo, "isolate", ["P-101"])
+    svg = drawing_svg(topo, v)  # picks S1: the item asked about is there
+    root = ET.fromstring(svg)
+    assert root.tag == f"{SVG}svg" and "drawing" in root.get("class")
+    assert '<g id="P101" class="representation-group" data-key="S1:P101"' in svg
+    assert _keys(svg, "target") == {"S1:P101"} and _keys(svg, "close") == {"S1:V101"}
+    assert "Close to isolate" in svg and "Asked about" in svg  # legend
+    assert "Sheet S1 as drawn (its DEXPI diagram, rendered by pyDEXPI)." in v.notes
+    assert "Marked on other sheets: V-201 (S2)" in v.notes
+
+
+def test_drawing_halo_hugs_the_symbol(topo):
+    svg = drawing_svg(topo, build_view(topo, "isolate", ["P-101"]))
+    halo = re.search(
+        r'<g class="node m-target" data-key="S1:P101"><rect class="halo"[^>]* x="([\d.]+)" y="([\d.]+)" '
+        r'width="([\d.]+)" height="([\d.]+)"',
+        svg,
+    )
+    x, y, w, h = map(float, halo.groups())
+    assert 170 < x < 176 and 157 < y < 163 and w < 30 and h < 30  # the pump at 176-194, 163-181; not (0,0)
+
+
+def test_drawing_route_follows_the_drawn_pipes(topo):
+    v = build_view(topo, "path", ["P-101", "E-201"])
+    s1 = _routes(drawing_svg(topo, v, "S1"))
+    assert s1 == {
+        "196.00,172.00 213.00,172.00": "S1:PIPE102A",
+        "223.00,172.00 257.00,172.00": "S1:PIPE102B",
+        "267.00,172.00 330.00,172.00": "S1:PIPE102C",
+    }
+    v = build_view(topo, "path", ["P-101", "E-201"])
+    svg = drawing_svg(topo, v, "S2")
+    assert set(_routes(svg).values()) == {"S2:PIPE201A", "S2:PIPE201B"}
+    assert _keys(svg, "target") == {"S2:E201"} and _keys(svg, "route") == {"S2:V201", "S2:OPC1_IN"}
+    assert any(n.startswith("Marked on other sheets: P-101 (S1)") for n in v.notes)
+
+
+def test_drawing_fail(topo):
+    svg = drawing_svg(topo, build_view(topo, "fail"), "S1")
+    ET.fromstring(svg)
+    assert _keys(svg, "failed") == {"S1:FV101"}
+    assert _keys(svg, "relieved") == {"S1:T101", "S1:P101"}
+    assert _keys(svg, "relief") == {"S1:PSV101"}
+    assert "FV-101 FC → closed" in svg  # callout: tag and badge
+
+
+def test_drawing_needs_diagram_geometry():
+    plant = load_plant(DEMO)
+    plant.sheet("S1").model.diagram = None
+    topo = PlantTopology(plant)
+    with pytest.raises(ValueError, match="Sheet S1 has no DEXPI Diagram geometry"):
+        drawing_svg(topo, build_view(topo, "isolate", ["P-101"]))

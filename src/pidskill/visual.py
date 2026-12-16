@@ -1,16 +1,25 @@
-"""Workflow views of a plant (`pid view`): what to show and mark, laid out and drawn as a schematic SVG."""
+"""Workflow views of a plant (`pid view`): what to show and mark, drawn two ways.
+
+- **schematic**: a flow-ordered diagram generated from the topology, so it works on any DEXPI file.
+- **drawing**: the sheet as drawn (its DEXPI `Diagram`, rendered by pyDEXPI's `DrawDiagram`), with the marked
+  items haloed, tagged and explained in a legend.
+"""
 
 from __future__ import annotations
 
 import html
+import math
+import re
 from collections import deque
 from dataclasses import dataclass, field
 
+from pydexpi.exports.svg_export import DrawDiagram
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
+from pydexpi.pydexpi_classes.core import diagram as dg
 
 from pidskill.isolation import isolation, not_isolation
 from pidskill.neighbours import describe
-from pidskill.plant import ItemRef
+from pidskill.plant import ItemRef, Sheet
 from pidskill.routes import Route, downstream, fail_scenario, paths
 from pidskill.states import is_closed, valve_state
 from pidskill.topology import OpenEnd, PipeEdge, PlantTopology
@@ -534,3 +543,128 @@ def schematic_svg(topo: PlantTopology, v: View) -> str:
     if used:
         out.append(_legend(used, 24, h - 20 * len(used) - 20))
     return _svg_root("schematic", f"0 0 {w:.0f} {h:.0f}", w, h, "\n".join(out))
+
+
+# --- drawing: the sheet as drawn, with the view's items marked ----------------------------------------------
+
+
+def _points(el) -> list[tuple[float, float]]:
+    """Corner points of a graphic element in sheet coordinates (a shape usage's own transform applied)."""
+    if isinstance(el, dg.ShapeUsage):
+        r, sx, sy = math.radians(el.rotation or 0.0), el.scaleX or 1.0, el.scaleY or 1.0
+        pts = [
+            ((-x if el.isMirrored else x) * sx, y * sy)
+            for p in el.shape.primitives or []
+            for x, y in _points(p)
+        ]
+        c, s, o = math.cos(r), math.sin(r), el.position
+        return [(o.x + x * c - y * s, o.y + x * s + y * c) for x, y in pts]
+    if isinstance(el, (dg.Ellipse, dg.EllipseArc)):
+        a = max(el.horizontalSemiAxis, el.verticalSemiAxis)
+        return [(el.center.x - a, el.center.y - a), (el.center.x + a, el.center.y + a)]
+    if isinstance(el, dg.ConnectorLine):
+        ends = [n.position for n in (el.source, el.target) if n is not None and n.position is not None]
+        return [(p.x, p.y) for p in [*ends[:1], *(el.innerPoints or []), *ends[1:]]]
+    return [(p.x, p.y) for p in getattr(el, "points", None) or []]  # PolyLine, Polygon
+
+
+def _geometry(diagram, sheet_id: str) -> tuple[dict[str, Box], dict[str, list]]:
+    """For each object the diagram represents: its bounding box and its drawn lines. Labels and borders are
+    left out, and so is a stray (0,0) point (an unplaced node), which would stretch a box to the corner."""
+    pts: dict[str, list] = {}
+    lines: dict[str, list] = {}
+
+    def walk(group, owner: str | None) -> None:
+        for g in getattr(group, "groups", None) or []:
+            if isinstance(g, dg.RepresentationGroup):
+                walk(g, f"{sheet_id}:{g.represents.id}" if g.represents is not None else owner)
+            elif (
+                isinstance(g, dg.RepresentationTypeGroup)
+                and owner
+                and not isinstance(g, (dg.Label, dg.Border))
+            ):
+                for el in g.elements or []:
+                    p = [xy for xy in _points(el) if xy != (0.0, 0.0)]
+                    pts.setdefault(owner, []).extend(p)
+                    if isinstance(el, (dg.PolyLine, dg.ConnectorLine)) and len(p) > 1:
+                        lines.setdefault(owner, []).append(p)
+
+    walk(diagram, None)
+    boxes = {k: (min(x for x, _ in p), min(y for _, y in p), max(x for x, _ in p), max(y for _, y in p))
+             for k, p in pts.items() if p}  # fmt: skip
+    return boxes, lines
+
+
+def _overlay(topo: PlantTopology, v: View, boxes: dict[str, Box], lines: dict[str, list], vb: Box) -> str:
+    """Halos, callout tags, route highlights and a legend over a drawing, in the drawing's own coordinates."""
+    vx, vy, vw, vh = vb
+    u = max(vw, vh) / 220
+    out, shown = [], set()
+    for key, mark in v.marks.items():
+        if key not in v.edges:
+            continue
+        seg = v.edges[key].segment_ref  # a pipe edge is drawn as itself, or only as its whole segment
+        for pl in lines.get(key) or (lines.get(seg.qualified_key, []) if seg else []):
+            shown.add(mark)
+            pts = " ".join(f"{x:.2f},{y:.2f}" for x, y in pl)
+            style = f"fill:none;stroke-width:{u * 0.9:.2f};stroke-opacity:.6;stroke-linecap:round"
+            out.append(_el("polyline", class_=f"e-{mark}", points=pts, style=style, data_edge=key))
+    for key, mark in v.marks.items():
+        if key not in boxes or key not in v.nodes:
+            continue
+        shown.add(mark)
+        ref, box, p = v.nodes[key], boxes[key], u * 1.2
+        label = " ".join(b for b in (_tag(ref), badge(topo, v, ref)) if b)
+        style = f"font-weight:600;fill:{MARKS[mark][0]};paint-order:stroke;stroke:var(--paper);"
+        style += f"stroke-width:{u * 0.6:.2f}"
+        inner = _rect(box, p, class_="halo", rx=p, style=f"stroke-width:{u * 0.5:.2f}")
+        inner += _el("text", _esc(label), x=box[2] + p, y=box[1] - p * 1.4, style=style)
+        inner += _el("title", _esc(describe(topo, ref)))
+        out.append(_el("g", inner, class_=f"node m-{mark}", data_key=key))
+    if used := [m for m in MARKS if m in shown]:
+        out.append(_legend(used, vx + 3 * u, vy + 6 * u, u / 4.5))
+    title_style = f"font-size:{3 * u:.2f}px"
+    out.append(_el("text", _esc(v.title), class_="title", x=vx + 3 * u, y=vy + vh - 2 * u, style=title_style))
+    return _el("g", "\n".join(out), class_="pv-overlay", style=f"font-size:{2.4 * u:.2f}px")
+
+
+def _pick_sheet(topo: PlantTopology, v: View) -> Sheet:
+    """The view's sheet, else the one holding most of the marked items (the items asked about count most)."""
+    if v.sheet:
+        return topo.plant.sheet(v.sheet)
+    score: dict[str, int] = {}
+    for k, m in v.marks.items():
+        if ref := v.nodes.get(k) or (v.edges[k].source if k in v.edges else None):
+            score[ref.sheet_id] = score.get(ref.sheet_id, 0) + (10 if m == "target" else 1)
+    return topo.plant.sheet(max(score, key=score.__getitem__) if score else topo.plant.sheets[0].id)
+
+
+def drawing_svg(topo: PlantTopology, v: View, sheet_id: str | None = None) -> str:
+    """The sheet's DEXPI diagram rendered by pyDEXPI, with the view's items marked on top. pyDEXPI draws each
+    object as `<g id="DEXPI id">` in the diagram's own (Y-down) coordinates, so boxes from the model line up;
+    each one in the view gets a `data-key` so the HTML inspector works on drawings too."""
+    sheet = topo.plant.sheet(sheet_id) if sheet_id else _pick_sheet(topo, v)
+    diagram = sheet.model.diagram
+    diagram = diagram[0] if isinstance(diagram, list) and diagram else diagram
+    if not diagram:
+        raise ValueError(f"Sheet {sheet.id} has no DEXPI Diagram geometry to draw: use the schematic view.")
+    svg = DrawDiagram(diagram, pretty=True).draw_svg(return_element=False)
+    svg = re.sub(r"^<\?xml[^>]*\?>\s*", "", svg).replace("<svg ", '<svg class="pidview drawing" ', 1)
+    vb = tuple(float(n) for n in re.search(r'viewBox="([^"]+)"', svg)[1].split())
+    boxes, lines = _geometry(diagram, sheet.id)
+
+    def key_attr(m: re.Match) -> str:
+        key = f"{sheet.id}:{m[1]}"
+        return m[0] + (f' data-key="{_esc(key)}"' if key in v.nodes else "")
+
+    svg = re.sub(r'<g id="([^"]+)" class="representation-group"', key_attr, svg)
+    v.notes.append(f"Sheet {sheet.id} as drawn (its DEXPI diagram, rendered by pyDEXPI).")
+    elsewhere = [r for k, r in v.nodes.items() if k in v.marks and r.sheet_id != sheet.id]
+    if elsewhere:
+        v.notes.append("Marked on other sheets: " + ", ".join(f"{_tag(r)} ({r.sheet_id})" for r in elsewhere))
+    if missing := [
+        r for k, r in v.nodes.items() if k in v.marks and r.sheet_id == sheet.id and k not in boxes
+    ]:
+        v.notes.append(f"Marked but not drawn on this sheet: {_tags(missing)}")
+    overlay = f"<style>{STYLE}</style>" + _overlay(topo, v, boxes, lines, vb)
+    return svg.replace("</svg>", overlay + "</svg>")
