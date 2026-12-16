@@ -232,3 +232,29 @@ def test_cli_doc(capsys, tmp_path):
 
     assert main(["doc", issue, "missing.csv"]) == 2
     assert "No document missing.csv (looked in" in capsys.readouterr().err
+
+
+def test_cli_view(capsys, tmp_path):
+    assert main(["view", DEMO, "isolate", "P-101"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("---\ntitle: ") and "flowchart LR" in out and "class " in out
+    for ext in ("svg", "html", "mmd"):
+        target = tmp_path / f"v.{ext}"
+        assert main(["view", DEMO, "path", "P-101", "E-201", "-o", str(target)]) == 0
+        assert capsys.readouterr().out.strip() == str(target)
+        assert target.stat().st_size > 500
+    assert main(["view", DEMO, "-o", str(tmp_path / "o.svg"), "--sheet", "S1", "--mode", "schematic"]) == 0
+    capsys.readouterr()
+    assert main(["view", DEMO, "path", "P-101"]) == 2
+    assert "exactly two" in capsys.readouterr().err
+    assert main(["view", DEMO, "-o", str(tmp_path / "x.png")]) == 2
+    assert "Unsupported view extension" in capsys.readouterr().err
+
+
+def test_cli_view_mermaid_is_never_cut(capsys, monkeypatch):
+    monkeypatch.setattr(cli, "cap_output", lambda text: text[:40])
+    assert main(["info", DEMO]) == 0
+    assert len(capsys.readouterr().out) == 40
+    assert main(["view", DEMO]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("---\ntitle: ") and len(out) > 40 and "flowchart LR" in out

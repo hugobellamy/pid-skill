@@ -34,6 +34,7 @@ from pidskill.routes import (
     format_sources,
 )
 from pidskill.topology import PlantTopology
+from pidskill.visual import MODES, WORKFLOWS, write_view
 from pidskill.window import format_window
 
 MAX_OUTPUT_CHARS = 18_000
@@ -185,6 +186,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_validate = command("validate", help="Check DEXPI rules, load losses, overlay keys, off-page links")
     p_validate.add_argument("path")
 
+    p_view = command(
+        "view",
+        help="A picture for review: generated schematic or the sheet as drawn, a workflow's items marked "
+        "(.svg, interactive .html, or Mermaid .mmd / stdout)",
+    )
+    p_view.add_argument("path")
+    p_view.add_argument("workflow", nargs="?", default="overview", choices=WORKFLOWS)
+    p_view.add_argument("refs", nargs="*", help="Items for about/isolate/downstream; A B for path")
+    p_view.add_argument(
+        "-o", "--output", default=None, help="Output .svg, .html or .mmd (none: Mermaid to stdout)"
+    )
+    p_view.add_argument(
+        "--sheet", default=None, help="One sheet: overview/fail limited to it; the drawing shown"
+    )
+    p_view.add_argument(
+        "--mode",
+        choices=MODES,
+        default="auto",
+        help="schematic (generated), drawing (the sheet's DEXPI diagram), auto (the drawing if any)",
+    )
+
     return parser
 
 
@@ -237,6 +259,8 @@ def _run(args: argparse.Namespace) -> int:
             print(format_document(plant, resolve_document(plant, args.file), args.find, args.full))
         elif args.command == "trips":
             print(format_trips(topo))
+        elif args.command == "view":
+            print(write_view(topo, args.workflow, args.refs, args.output, sheet=args.sheet, mode=args.mode))
         return 0
     except (FileNotFoundError, ValueError, KeyError, PlantLookupError) as exc:
         msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
@@ -250,7 +274,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     with contextlib.redirect_stdout(buf):
         code = _run(args)
     out = buf.getvalue()
-    sys.stdout.write(out if args.full else cap_output(out))
+    # Mermaid from `view` is never cut: half a diagram is invalid syntax
+    sys.stdout.write(out if args.full or args.command == "view" else cap_output(out))
     return code
 
 

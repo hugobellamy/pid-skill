@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}</title>
+<style>
+:root{--bg:#f5f6f8;--panel:#fff;--ink:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0f17;--panel:#111827;--ink:#e5e7eb;--muted:#9ca3af;--line:#1f2937;--accent:#60a5fa}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.4 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+body{display:grid;grid-template-rows:auto 1fr;grid-template-columns:1fr 340px}
+header{grid-column:1/3;display:flex;gap:16px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
+header h1{font-size:15px;margin:0;margin-right:auto}
+header label{color:var(--muted);font-size:13px;display:flex;gap:4px;align-items:center}
+header button{font:inherit;font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer}
+#stage{overflow:hidden;position:relative;cursor:grab;touch-action:none}
+#stage.dragging{cursor:grabbing}
+#stage svg{width:100%;height:100%;display:block}
+aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:12px 16px}
+aside h2{font-size:15px;margin:4px 0 8px}
+aside .hint,aside .notes{color:var(--muted);font-size:13px}
+aside .notes p{margin:4px 0}
+aside table{border-collapse:collapse;width:100%;font-size:13px}
+aside td{border-top:1px solid var(--line);padding:4px 6px;vertical-align:top;word-break:break-word}
+aside td:first-child{color:var(--muted);white-space:nowrap;width:1%}
+.pidview .node.selected .halo,.pidview .node.selected .s{stroke:var(--accent)!important;stroke-width:3!important}
+.hide-legend .legend,.hide-instruments .k-instrument,.hide-instruments .signal,.hide-lines .lnum,.hide-badges .badge{display:none}
+@media (max-width:760px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr 40%}header{grid-column:1}aside{border-left:0;border-top:1px solid var(--line)}}
+@media print{header,aside{display:none}body{display:block}#stage{height:auto}#stage svg{height:auto}}
+</style>
+</head>
+<body>
+<header>
+  <h1>{{TITLE}}</h1>
+  <label><input type="checkbox" data-hide="legend" checked> legend</label>
+  <label><input type="checkbox" data-hide="instruments" checked> instruments</label>
+  <label><input type="checkbox" data-hide="lines" checked> line numbers</label>
+  <label><input type="checkbox" data-hide="badges" checked> states</label>
+  <button id="fit" type="button">Fit</button>
+  <button type="button" onclick="window.print()">Print</button>
+</header>
+<main id="stage">{{SVG}}</main>
+<aside id="panel"><h2>Inspector</h2><p class="hint">Click an item to see its attributes, lines, instruments and notes. Drag to pan, scroll to zoom.</p><div class="notes" id="notes"></div></aside>
+<script id="view-data" type="application/json">{{DATA}}</script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById("view-data").textContent);
+  const stage = document.getElementById("stage");
+  const svg = stage.querySelector("svg");
+  const panel = document.getElementById("panel");
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+  document.getElementById("notes").innerHTML = data.notes.map(n => `<p>${esc(n)}</p>`).join("");
+  svg.removeAttribute("width"); svg.removeAttribute("height");
+  const home = svg.viewBox.baseVal; const start = [home.x, home.y, home.width, home.height];
+  let vb = start.slice();
+  const apply = () => svg.setAttribute("viewBox", vb.join(" "));
+  document.getElementById("fit").onclick = () => { vb = start.slice(); apply(); };
+  const toModel = (cx, cy) => {
+    const r = svg.getBoundingClientRect();
+    const s = Math.max(vb[2] / r.width, vb[3] / r.height);
+    return [vb[0] + (cx - r.left - (r.width - vb[2] / s) / 2) * s, vb[1] + (cy - r.top - (r.height - vb[3] / s) / 2) * s, s];
+  };
+  stage.addEventListener("wheel", e => {
+    e.preventDefault();
+    const k = Math.exp(e.deltaY * 0.0015); const [mx, my] = toModel(e.clientX, e.clientY);
+    vb = [mx - (mx - vb[0]) * k, my - (my - vb[1]) * k, vb[2] * k, vb[3] * k]; apply();
+  }, {passive: false});
+  let drag = null, moved = false;
+  stage.addEventListener("pointerdown", e => { drag = [e.clientX, e.clientY, vb[0], vb[1]]; moved = false; stage.setPointerCapture(e.pointerId); });
+  stage.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const s = toModel(0, 0)[2]; const dx = e.clientX - drag[0], dy = e.clientY - drag[1];
+    if (Math.abs(dx) + Math.abs(dy) > 3) { moved = true; stage.classList.add("dragging"); }
+    vb[0] = drag[2] - dx * s; vb[1] = drag[3] - dy * s; apply();
+  });
+  stage.addEventListener("pointerup", e => {
+    stage.classList.remove("dragging"); drag = null;
+    if (moved) return;
+    stage.releasePointerCapture(e.pointerId);
+    const hit = document.elementsFromPoint(e.clientX, e.clientY).map(el => el.closest("[data-key]")).find(el => el);
+    if (hit) show(hit.getAttribute("data-key"));
+  });
+  function show(key) {
+    const item = data.items[key]; if (!item) return;
+    svg.querySelectorAll(".selected").forEach(el => el.classList.remove("selected"));
+    svg.querySelectorAll(`[data-key="${CSS.escape(key)}"]`).forEach(el => el.classList.add("selected"));
+    panel.innerHTML = `<h2>${esc(item.title)}</h2><p class="hint">${esc(item.key)}</p><table>` +
+      item.rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("") + "</table>" +
+      `<div class="notes"><h2>This view</h2>${data.notes.map(n => `<p>${esc(n)}</p>`).join("")}</div>`;
+  }
+  document.querySelectorAll("[data-hide]").forEach(box => box.addEventListener("change", () =>
+    svg.classList.toggle("hide-" + box.dataset.hide, !box.checked)));
+})();
+</script>
+</body>
+</html>

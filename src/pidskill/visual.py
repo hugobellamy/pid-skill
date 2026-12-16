@@ -8,10 +8,12 @@
 from __future__ import annotations
 
 import html
+import json
 import math
 import re
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from pydexpi.exports.svg_export import DrawDiagram
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
@@ -23,9 +25,10 @@ from pidskill.plant import ItemRef, Sheet
 from pidskill.routes import Route, downstream, fail_scenario, paths
 from pidskill.states import is_closed, valve_state
 from pidskill.topology import OpenEnd, PipeEdge, PlantTopology
-from pidskill.values import clean_value, fmt_quantity, object_tag
+from pidskill.values import clean_value, fmt_quantity, mls_text, object_tag
 
 WORKFLOWS = ("overview", "about", "isolate", "path", "downstream", "fail")
+MODES = ("auto", "schematic", "drawing")
 Box = tuple[float, float, float, float]
 
 # mark -> (colour, legend text). Mid-tone colours that read on white and on dark paper alike.
@@ -270,6 +273,43 @@ def badge(topo: PlantTopology, v: View, ref: ItemRef) -> str:
         bits.append(f"set {pset}" if pset else "")
     bits.append(v.badges.get(ref.qualified_key, ""))
     return " ".join(b for b in bits if b)
+
+
+def _attr_text(val) -> str | None:
+    if hasattr(val, "singleLanguageStrings"):
+        return mls_text(val)
+    if hasattr(val, "unit") and hasattr(val, "value"):
+        return fmt_quantity(val)
+    val = clean_value(val)
+    if isinstance(val, (str, int, float)) and not isinstance(val, bool):
+        return str(val)
+    return str(val.value) if isinstance(getattr(val, "value", None), str) else None  # an enum
+
+
+def item_info(topo: PlantTopology, v: View, ref: ItemRef) -> dict:
+    """The inspector panel's rows for one item: class, sheet, state, attributes, lines, instruments, notes."""
+    plant, key = topo.plant, ref.qualified_key
+    sheet = plant.sheet(ref.sheet_id)
+    rows = [["class", type(ref.obj).__name__], ["sheet", f"{sheet.id} {sheet.drawing_number or ''}".strip()]]
+    if key in v.marks:
+        rows.append(["in this view", MARKS[v.marks[key]][1]])
+    if b := badge(topo, v, ref):
+        rows.append(["state", b])
+    for name in type(ref.obj).model_fields:
+        if name not in ("id", "uri") and (text := _attr_text(getattr(ref.obj, name, None))):
+            rows.append([name, text])
+    lines = {
+        f"{e.line_number} {e.nominal_size or ''}".strip() for e in topo.adj.get(key, ()) if e.line_number
+    }
+    if lines:
+        rows.append(["lines", ", ".join(sorted(lines))])
+    if inst := topo.instruments_for_item.get(key):
+        rows.append(["instruments", _tags(inst)])
+    if ov := plant.override_for(ref):
+        for k, val in ov.model_dump(exclude_defaults=True).items():
+            rows.append([k, json.dumps(val) if isinstance(val, (dict, list)) else str(val)])
+    rows += [[b.kind, b.text] for b in topo.notes_for_item.get(key, ())]
+    return {"title": _tag(ref) or type(ref.obj).__name__, "key": key, "rows": rows}
 
 
 # --- SVG helpers --------------------------------------------------------------------------------------------
@@ -668,3 +708,77 @@ def drawing_svg(topo: PlantTopology, v: View, sheet_id: str | None = None) -> st
         v.notes.append(f"Marked but not drawn on this sheet: {_tags(missing)}")
     overlay = f"<style>{STYLE}</style>" + _overlay(topo, v, boxes, lines, vb)
     return svg.replace("</svg>", overlay + "</svg>")
+
+
+# --- Mermaid, HTML, and writing ---------------------------------------------------------------------------
+
+_MMD = {"vessel": '[("{}")]', "offpage": '>"{}"]', "equipment": '["{}"]'}
+_MMD.update(dict.fromkeys(("valve", "check", "control", "relief"), '{{{{"{}"}}}}'))
+
+
+def mermaid(topo: PlantTopology, v: View) -> str:
+    """A `flowchart LR` to paste into Markdown: shapes by kind, line numbers on links, marks as classes."""
+    ids = {k: f"n{i}" for i, k in enumerate(v.nodes)}
+    out = ["---", f"title: {json.dumps(v.title)}", "---", "flowchart LR"]  # a JSON string is YAML too
+    for k, ref in v.nodes.items():
+        kd = kind(topo, ref)
+        name = _tag(ref) or ("·" if kd == "node" else type(ref.obj).__name__)
+        label = "<br/>".join(b for b in (name, badge(topo, v, ref)) if b).replace('"', "#quot;")
+        out.append(f"  {ids[k]}" + _MMD.get(kd, '(("{}"))').format(label))
+    links: list[tuple[str, str | None]] = []
+    for e in v.edges.values():
+        a, b = _flow(e)
+        arrow = "-.->" if e.off_page else "-->" if e.direction != "undirected" else "---"
+        lab = f'|"{e.line_number.replace(chr(34), "#quot;")}"|' if e.line_number else ""
+        links.append((f"{ids[a]} {arrow}{lab} {ids[b]}", v.marks.get(e.edge_id)))
+    links += [(f"{ids[a]} -.- {ids[b]}", None) for a, b in v.signals if a in ids and b in ids]
+    out += [f"  {line}" for line, _ in links]
+    out += [f"  linkStyle {i} stroke:{MARKS[m][0]},stroke-width:3px" for i, (_, m) in enumerate(links) if m]
+    for m in dict.fromkeys(v.marks.values()):
+        if members := [ids[k] for k, mm in v.marks.items() if mm == m and k in ids]:
+            out += [
+                f"  classDef {m} stroke:{MARKS[m][0]},stroke-width:3px",
+                f"  class {','.join(members)} {m}",
+            ]
+    return "\n".join(out + [f"%% {n}" for n in v.notes]) + "\n"
+
+
+def html_page(topo: PlantTopology, v: View, svg: str) -> str:
+    """The SVG in a self-contained page (`view.html`): pan and zoom, layers, and an inspector per item."""
+    info = {k: item_info(topo, v, r) for k, r in v.nodes.items()}
+    # no "<" in the script element, so nothing in the data can end it or open a comment there
+    data = json.dumps({"title": v.title, "notes": v.notes, "items": info}).replace("<", "\\u003c")
+    page = Path(__file__).with_name("view.html").read_text(encoding="utf-8")
+    fill = {"TITLE": _esc(v.title), "DATA": data, "SVG": svg}
+    return re.sub(r"\{\{(TITLE|DATA|SVG)\}\}", lambda m: fill[m[1]], page)  # one pass: none refilled
+
+
+def render(topo: PlantTopology, v: View, fmt: str, mode: str = "auto") -> str:
+    """`fmt`: svg, html or mmd. `mode`: auto (the drawing if the sheet has a diagram), schematic, drawing."""
+    if mode not in MODES:
+        raise ValueError(f"Unknown mode {mode!r}: use auto, schematic or drawing.")
+    if fmt == "mmd":
+        if mode == "drawing":
+            raise ValueError("Mermaid output is schematic only: use .svg or .html for --mode drawing.")
+        return mermaid(topo, v)
+    if mode == "drawing" or (mode == "auto" and _pick_sheet(topo, v).model.diagram):
+        svg = drawing_svg(topo, v)  # raises for --mode drawing on a sheet with no Diagram geometry
+    else:
+        svg = schematic_svg(topo, v)
+    return html_page(topo, v, svg) if fmt == "html" else svg
+
+
+def write_view(
+    topo: PlantTopology, workflow: str, refs: list[str], output: str | None = None, *, sheet=None, mode="auto"
+) -> str:
+    """Build and render a view and write it to `output` (format from the extension), returning the path; with
+    no output, return the Mermaid text."""
+    if output is None:
+        return render(topo, build_view(topo, workflow, refs, sheet_id=sheet), "mmd", mode)
+    out = Path(output)
+    if out.suffix.lower() not in (".svg", ".html", ".mmd"):
+        raise ValueError(f"Unsupported view extension {out.suffix!r}: use .svg, .html or .mmd.")
+    v = build_view(topo, workflow, refs, sheet_id=sheet)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(render(topo, v, out.suffix.lower()[1:], mode), encoding="utf-8")
+    return str(out)

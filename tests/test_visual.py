@@ -1,6 +1,7 @@
 """`pid view`: workflow views, flow-ordered layout, the schematic SVG and the annotated drawing."""
 
 import html
+import json
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -10,7 +11,19 @@ import pytest
 from pidskill.plant import PlantLookupError, load_plant
 from pidskill.topology import PlantTopology
 from pidskill.values import object_tag
-from pidskill.visual import WORKFLOWS, build_view, drawing_svg, kind, layout, schematic_svg
+from pidskill.visual import (
+    WORKFLOWS,
+    build_view,
+    drawing_svg,
+    html_page,
+    item_info,
+    kind,
+    layout,
+    mermaid,
+    render,
+    schematic_svg,
+    write_view,
+)
 
 DEMO = Path(__file__).parent / "fixtures" / "demo_plant"
 SVG = "{http://www.w3.org/2000/svg}"
@@ -222,3 +235,90 @@ def test_drawing_needs_diagram_geometry():
     topo = PlantTopology(plant)
     with pytest.raises(ValueError, match="Sheet S1 has no DEXPI Diagram geometry"):
         drawing_svg(topo, build_view(topo, "isolate", ["P-101"]))
+
+
+# --- HTML page, Mermaid, render and write_view --------------------------------------------------------------
+
+
+def _data(page: str) -> dict:
+    return json.loads(
+        re.search(r'<script id="view-data" type="application/json">(.*?)</script>', page, re.S)[1]
+    )
+
+
+def test_html_page_carries_an_inspector_per_item(topo):
+    v = build_view(topo, "isolate", ["P-101"])
+    page = html_page(topo, v, schematic_svg(topo, v))
+    assert page.count("<svg") == 1 and "{{" not in page and "evidence" not in page
+    data = _data(page)
+    assert set(data["items"]) == set(v.nodes) and data["notes"] == v.notes
+    pump = data["items"]["S1:P101"]
+    assert pump["title"] == "P-101" and pump["key"] == "S1:P101"
+    rows = dict(pump["rows"])
+    assert rows["class"] == type(v.nodes["S1:P101"].obj).__name__ and rows["in this view"] == "Asked about"
+    assert rows["sheet"].startswith("S1") and "lines" in rows
+    assert dict(item_info(topo, v, v.nodes["S1:V101"])["rows"])["in this view"] == "Close to isolate"
+
+
+def test_mermaid_flowchart(topo):
+    v = build_view(topo, "isolate", ["P-101"])
+    mmd = mermaid(topo, v)
+    assert mmd.startswith(f"---\ntitle: {json.dumps(v.title)}\n---\nflowchart LR\n")
+    assert len(re.findall(r"^  n\d+ [-.]", mmd, re.M)) >= len(v.edges)
+    assert "classDef close" in mmd and "classDef target" in mmd
+    assert all(f"%% {n}" in mmd for n in v.notes)
+
+
+def test_render_modes(topo):
+    v = build_view(topo, "isolate", ["P-101"])
+    assert "drawing" in ET.fromstring(render(topo, v, "svg")).get("class")  # S1 has Diagram geometry
+    v = build_view(topo, "isolate", ["P-101"])
+    assert "schematic" in ET.fromstring(render(topo, v, "svg", "schematic")).get("class")
+    v = build_view(topo, "isolate", ["P-101"])
+    assert "drawing" in ET.fromstring(render(topo, v, "svg", "drawing")).get("class")
+    page = render(topo, build_view(topo, "fail"), "html", "drawing")
+    assert 'class="pidview drawing"' in page and set(_data(page)["items"])
+    with pytest.raises(ValueError, match="Unknown mode"):
+        render(topo, v, "svg", "scan")
+    with pytest.raises(ValueError, match="schematic only"):
+        render(topo, v, "mmd", "drawing")
+
+
+def test_render_auto_falls_back_to_the_schematic_without_geometry():
+    plant = load_plant(DEMO)
+    for s in plant.sheets:
+        s.model.diagram = None
+    topo = PlantTopology(plant)
+    v = build_view(topo, "isolate", ["P-101"])
+    assert "schematic" in ET.fromstring(render(topo, v, "svg")).get("class")
+    with pytest.raises(ValueError, match="no DEXPI Diagram geometry"):
+        render(topo, v, "svg", "drawing")
+
+
+def test_write_view(topo, tmp_path):
+    assert write_view(topo, "fail", []).startswith("---\ntitle: ")
+    for ext in ("svg", "html", "mmd"):
+        out = tmp_path / "sub" / f"v.{ext}"
+        assert write_view(topo, "path", ["P-101", "E-201"], str(out)) == str(out)
+        text = out.read_text(encoding="utf-8")
+        assert {"svg": "<svg", "html": "<!doctype html>", "mmd": "flowchart LR"}[ext] in text
+    svg = tmp_path / "s1.svg"
+    write_view(topo, "overview", [], str(svg), sheet="S1", mode="schematic")
+    assert "schematic" in ET.fromstring(svg.read_text()).get("class")
+    with pytest.raises(ValueError, match="Unsupported view extension '.png'"):
+        write_view(topo, "overview", [], str(tmp_path / "x.png"))
+    assert not (tmp_path / "x.png").exists()
+
+
+def test_a_plant_name_cannot_break_the_page_or_the_front_matter():
+    plant = load_plant(DEMO)
+    plant.name = 'Unit 1: <!--{{SVG}}</script> "x"'
+    topo = PlantTopology(plant)
+    v = build_view(topo, "isolate", ["P-101"])
+    page = render(topo, v, "html", "schematic")
+    assert page.count("<svg") == 1  # the title's "{{SVG}}" is left as text, not filled with the drawing
+    assert "<!--" not in page and "&lt;!--{{SVG}}&lt;/script&gt;" in page
+    blob = re.search(r'<script id="view-data" type="application/json">(.*?)</script>', page, re.S)[1]
+    assert "<" not in blob and json.loads(blob)["title"] == v.title
+    title = render(topo, v, "mmd").split("\n")[1]
+    assert title.startswith('title: "') and json.loads(title.removeprefix("title: ")) == v.title
