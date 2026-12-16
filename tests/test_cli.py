@@ -81,3 +81,16 @@ def test_cli_read_text_trips(capsys):
 def test_cli_validate(capsys):
     assert main(["validate", DEMO]) == 0
     assert capsys.readouterr().out.startswith("OK: Two-Sheet Demo Plant")
+
+
+def test_cli_path_and_line(capsys):
+    assert main(["path", DEMO, "P-101", "E-201"]) == 0
+    out = capsys.readouterr().out
+    assert "Routes from P-101 to E-201 (1;" in out and "FV-101 (globe valve, FC)" in out
+
+    assert main(["line", DEMO, "L-102", "L-201"]) == 0
+    out = capsys.readouterr().out
+    assert "=== line L-102 ===" in out and "=== line L-201 ===" in out
+
+    assert main(["path", DEMO, "P-101", "NOPE-999"]) == 2
+    assert "error:" in capsys.readouterr().err

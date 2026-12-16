@@ -16,6 +16,8 @@ A plant is one or more standard DEXPI files (DEXPI 2.0/2.0.1 XML, Proteus XML, o
 | one or more items in full (attributes, chambers, lines per nozzle, next tagged items up/downstream, equipment reached, instruments, interlocks, notes, off-page continuation); words that are not a tag are searched; `--brief` says only whether each is drawn | `pid about PATH REF... [--brief] [--reach]` |
 | a whole sheet (or plant) in reading order: items, lines by line number, instruments, notes, off-page links | `pid read PATH [--sheet S]` |
 | sheet notes, title block, and labels; `--find` keeps text with every word, `--near` text tied to or naming an item | `pid text PATH [--find W...] [--near X] [--sheet S]` |
+| routes from A to B through piping (not through other equipment), tagged items in flow order with valve states (NO/NC, LO/LC/CSO/CSC, FC/FO/FL), flow direction, lines and sheets | `pid path PATH A B` |
+| one line across sheets: in-line items in order with valve states, its ends and off-page continuations, other lines joining it, normally closed and locked valves | `pid line PATH LINE...` |
 | trips: switching/safety instruments, actuated valves with fail actions, `plant.pid.json` interlocks | `pid trips PATH` |
 | check the files: pyDEXPI rules, data dropped on load, `plant.pid.json` schema and keys, unmatched off-page connectors; exit 1 on errors | `pid validate PATH` |
 

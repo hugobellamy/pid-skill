@@ -21,6 +21,7 @@ from pidskill.formatters import (
     format_validate,
 )
 from pidskill.plant import PlantLookupError, load_plant
+from pidskill.routes import format_line, format_path
 from pidskill.topology import PlantTopology
 
 MAX_OUTPUT_CHARS = 18_000
@@ -83,6 +84,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_text.add_argument("--near", default=None, help="Keep text tied to or naming this tag or id")
     p_text.add_argument("--sheet", default=None, help="Limit to one sheet id or drawing number")
 
+    p_path = command("path", help="Routes between two items through piping, in order, with valve states")
+    p_path.add_argument("path")
+    p_path.add_argument("a")
+    p_path.add_argument("b")
+
+    p_line = command("line", help="One line across sheets: items in order, ends, branches, valve states")
+    p_line.add_argument("path")
+    p_line.add_argument("lines", nargs="+", help="Line numbers (or a unique part of one)")
+
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
@@ -114,6 +124,10 @@ def _run(args: argparse.Namespace) -> int:
             print(format_read(topo, sheet_id=args.sheet))
         elif args.command == "text":
             print(format_text(topo, find=args.find, near=args.near, sheet_id=args.sheet))
+        elif args.command == "path":
+            print(format_path(topo, args.a, args.b))
+        elif args.command == "line":
+            print(format_line(topo, args.lines))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0
