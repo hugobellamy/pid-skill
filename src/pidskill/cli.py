@@ -20,6 +20,7 @@ from pidskill.formatters import (
     format_trips,
     format_validate,
 )
+from pidskill.isolation import format_isolation
 from pidskill.plant import PlantLookupError, load_plant
 from pidskill.routes import (
     format_consumers,
@@ -121,6 +122,17 @@ def build_parser() -> argparse.ArgumentParser:
         "each first equipment reached, and whether a route without a check valve reaches it)",
     )
 
+    p_iso = command("isolate", help="Isolation valves, trapped equipment, relief, and open ends")
+    p_iso.add_argument("path")
+    p_iso.add_argument("refs", nargs="+", help="Tags, ids, or SHEET:ids to isolate")
+    iso_mode = p_iso.add_mutually_exclusive_group()
+    iso_mode.add_argument(
+        "--close", nargs="+", default=None, help="Check a proposed isolation: these valves closed"
+    )
+    iso_mode.add_argument(
+        "--blinds", action="store_true", help="Positive isolation: the nearest blind per connection"
+    )
+
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
@@ -161,6 +173,8 @@ def _run(args: argparse.Namespace) -> int:
         elif args.command == "downstream":
             fmt = format_consumers if args.any_position else format_downstream
             print(fmt(topo, args.refs))
+        elif args.command == "isolate":
+            print(format_isolation(topo, args.refs, close=args.close, positive=args.blinds))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0

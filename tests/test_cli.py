@@ -117,3 +117,18 @@ def test_cli_downstream(capsys):
     out = capsys.readouterr().out
     assert "=== equipment reached downstream of CW-SUPPLY (1)" in out
     assert "E-201 (tubular heat exchanger) [S2]: a route with NO check valve" in out
+
+
+def test_cli_isolate(capsys):
+    assert main(["isolate", DEMO, "P-101"]) == 0
+    out = capsys.readouterr().out
+    assert "V-101 (gate valve, NO)" in out and "V-201 (ball valve, NO)" in out
+
+    assert main(["isolate", DEMO, "P-101", "--close", "V-101"]) == 0
+    assert "V-201" in capsys.readouterr().out.split("Leak paths")[1]
+
+    assert main(["isolate", DEMO, "P-101", "--blinds"]) == 0
+    assert "NO BLIND" in capsys.readouterr().out
+
+    assert main(["isolate", DEMO, "P-101", "--close", "V-2O1"]) == 2
+    assert "error:" in capsys.readouterr().err
