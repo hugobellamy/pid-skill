@@ -58,6 +58,17 @@ def test_untagged_relief_valve_named_by_its_label(tmp_path):
     assert "relief" in roles_of(psv.obj)
 
 
+def test_sheet_cache_gives_the_same_plant(tmp_path, monkeypatch):
+    src = _make_plant(tmp_path / "plant")
+    monkeypatch.setenv("PID_CACHE_DIR", str(tmp_path / "cache"))
+    first = load_plant(src)
+    assert len(list((tmp_path / "cache").glob("*.pickle"))) == 2
+    second = load_plant(src)
+    assert len(second.off_page_links) == len(first.off_page_links) == 1
+    assert second.resolve_one("PSV-101").object_id == "PSV101"
+    assert second.sheets[0].profile_data == first.sheets[0].profile_data
+
+
 def test_fallback_class_marked_unclassified(tmp_path):
     src = _make_plant(tmp_path)
     s1 = (src / "sheet1.xml").read_text()

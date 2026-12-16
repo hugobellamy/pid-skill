@@ -7,7 +7,11 @@ references, then a profile `CrossReferenceLabel` naming the partner.
 
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
 import logging
+import os
+import pickle
 import re
 import warnings
 import xml.etree.ElementTree as ET
@@ -353,6 +357,50 @@ def _load_dexpi_file(path: Path, *, strict: bool = False) -> tuple[LoadReport, t
     return report, (*capture.messages, *(f"warning: {w.message}" for w in caught))
 
 
+_CACHE_FORMAT = 1
+
+
+def _pydexpi_version() -> str:
+    try:
+        return importlib.metadata.version("pydexpi")
+    except importlib.metadata.PackageNotFoundError:
+        return "?"
+
+
+def _cache_dir() -> Path | None:
+    """Where loaded sheets are pickled: `$PID_CACHE_DIR` (the `pid` wrapper sets it), else nowhere."""
+    d = os.environ.get("PID_CACHE_DIR")
+    return Path(d) if d else None
+
+
+def _load_dexpi_file_cached(
+    path: Path, *, strict: bool = False
+) -> tuple[LoadReport, tuple[str, ...], dict[str, dict[str, str]]]:
+    """`_load_dexpi_file` plus `_profile_data`, through a pickle cache keyed by the file's bytes and the
+    pyDEXPI version: a many-sheet plant loads in a fraction of the time on the second call."""
+    cache = _cache_dir()
+    if cache is None:
+        return (*_load_dexpi_file(path, strict=strict), _profile_data(path))
+    h = hashlib.sha256(path.read_bytes())
+    h.update(f"{_CACHE_FORMAT}|{_pydexpi_version()}|{strict}".encode())
+    cached = cache / f"{h.hexdigest()[:24]}.pickle"
+    try:
+        with cached.open("rb") as f:
+            return pickle.load(f)
+    except (OSError, pickle.PickleError, EOFError, AttributeError, ImportError):
+        pass
+    result = (*_load_dexpi_file(path, strict=strict), _profile_data(path))
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        tmp = cached.with_suffix(f".{os.getpid()}.tmp")
+        with tmp.open("wb") as f:
+            pickle.dump(result, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, cached)
+    except (OSError, pickle.PickleError, RecursionError, TypeError):
+        pass
+    return result
+
+
 def _natural_key(name: str) -> list[Any]:
     """Name order with numbers compared as numbers: sheet2 before sheet10."""
     return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", name)]
@@ -395,7 +443,7 @@ def _profile_data(path: Path) -> dict[str, dict[str, str]]:
 
 
 def _load_sheet(sheet_id: str, path: Path, spec: SheetSpec | None, *, strict: bool) -> Sheet:
-    report, log = _load_dexpi_file(path, strict=strict)
+    report, log, profile_data = _load_dexpi_file_cached(path, strict=strict)
     return Sheet(
         id=sheet_id,
         path=path,
@@ -404,7 +452,7 @@ def _load_sheet(sheet_id: str, path: Path, spec: SheetSpec | None, *, strict: bo
         load_errors=tuple(report.errors),
         load_log=log,
         spec=spec,
-        profile_data=_profile_data(path),
+        profile_data=profile_data,
     )
 
 
