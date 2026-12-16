@@ -106,3 +106,14 @@ def test_cli_sources(capsys):
     assert main(["sources", DEMO, "E-201", "--no-through"]) == 0
     out = capsys.readouterr().out
     assert "P-101 (centrifugal pump) [S1]: open route" in out and "T-101" not in out
+
+
+def test_cli_downstream(capsys):
+    assert main(["downstream", DEMO, "P-101"]) == 0
+    out = capsys.readouterr().out
+    assert "=== downstream of P-101" in out and "reaches: E-201 (tubular heat exchanger)" in out
+
+    assert main(["downstream", DEMO, "CW-SUPPLY", "--any-position"]) == 0
+    out = capsys.readouterr().out
+    assert "=== equipment reached downstream of CW-SUPPLY (1)" in out
+    assert "E-201 (tubular heat exchanger) [S2]: a route with NO check valve" in out

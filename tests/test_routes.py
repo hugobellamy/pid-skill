@@ -1,4 +1,4 @@
-"""pid path and pid line: routes between two items and along one line, across sheets."""
+"""pid path, pid line, pid sources and pid downstream: routes through the piping, across sheets."""
 
 import time
 from collections import defaultdict
@@ -10,7 +10,17 @@ from pydexpi.pydexpi_classes import pydexpi_classes as pc
 
 from pidskill.plant import ItemRef, load_plant
 from pidskill.roles import roles_of
-from pidskill.routes import format_line, format_path, format_sources, paths, sources
+from pidskill.routes import (
+    consumers,
+    downstream,
+    format_consumers,
+    format_downstream,
+    format_line,
+    format_path,
+    format_sources,
+    paths,
+    sources,
+)
 from pidskill.topology import PipeEdge, PlantTopology
 from pidskill.values import object_tag
 
@@ -126,3 +136,39 @@ def test_format_sources_puts_open_routes_first(topo, monkeypatch):
     out = format_sources(topo, ["E-201"])
     assert out.index("CW-SUPPLY") < out.index("T-101 (tank) [S1]: only through 1 closed valve(s): CV-101")
     assert "nothing can send fluid into it" in format_sources(topo, ["T-101"])
+
+
+def test_downstream_of_pump_crosses_sheets_to_exchanger(topo):
+    r = downstream(topo, topo.plant.resolve_one("P-101"))
+    assert [o.tag for o, _ in r["reached"]] == ["E-201"]
+    assert r["lines"] == ["L-201", "L-102"]  # back from E-201 on S2 across OPC-1 to S1
+    assert r["stopped_at"] == [] and r["against"] == []
+    out = format_downstream(topo, ["P-101"])
+    assert "=== downstream of P-101 (from nozzle(s) N2; valves in normal positions) ===" in out
+    assert "  reaches: E-201 (tubular heat exchanger)" in out and "lines on the way: L-201, L-102" in out
+
+
+def test_downstream_stops_at_normally_closed_valve(topo, monkeypatch):
+    monkeypatch.setattr("pidskill.routes.is_closed", lambda t, r: object_tag(r.obj) == "V-201")
+    r = downstream(topo, topo.plant.resolve_one("P-101"))
+    assert r["reached"] == [] and [v.tag for v in r["stopped_at"]] == ["V-201"]
+    out = format_downstream(topo, ["P-101"])
+    assert "  reaches: nothing" in out and "stopped at normally closed: V-201" in out
+
+
+def _consumers(topo, *qs):
+    found = consumers(topo, [topo.plant.resolve_one(q) for q in qs])
+    return {r["ref"].tag: r for r in found.values()}
+
+
+def test_consumers_flag_routes_without_check_valve(topo):
+    cw = _consumers(topo, "CW-SUPPLY")
+    assert set(cw) == {"E-201"} and cw["E-201"]["open"]
+    pump = _consumers(topo, "P-101")
+    assert set(pump) == {"E-201"} and not pump["E-201"]["open"] and pump["E-201"]["checks"] == {"CV-101"}
+
+    out = format_consumers(topo, ["CW-SUPPLY"])
+    assert "E-201 (tubular heat exchanger) [S2]: a route with NO check valve" in out
+    assert "reached by a route with no check valve: E-201" in out
+    out = format_consumers(topo, ["P-101"])
+    assert "every route through a check valve: CV-101" in out and "no check valve: none" in out

@@ -21,7 +21,13 @@ from pidskill.formatters import (
     format_validate,
 )
 from pidskill.plant import PlantLookupError, load_plant
-from pidskill.routes import format_line, format_path, format_sources
+from pidskill.routes import (
+    format_consumers,
+    format_downstream,
+    format_line,
+    format_path,
+    format_sources,
+)
 from pidskill.topology import PlantTopology
 
 MAX_OUTPUT_CHARS = 18_000
@@ -105,6 +111,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stop at pumps, compressors, fans, exchangers and filters instead of passing through them",
     )
 
+    p_down = command("downstream", help="Where X's discharge goes with valves in their normal positions")
+    p_down.add_argument("path")
+    p_down.add_argument("refs", nargs="+", help="Tags, ids, or SHEET:ids")
+    p_down.add_argument(
+        "--any-position",
+        action="store_true",
+        help="Through valves whatever their position, from all the given items together (a supply's users: "
+        "each first equipment reached, and whether a route without a check valve reaches it)",
+    )
+
     p_trips = command("trips", help="Switching/safety instruments, actuated valves, and interlocks")
     p_trips.add_argument("path")
 
@@ -142,6 +158,9 @@ def _run(args: argparse.Namespace) -> int:
             print(format_line(topo, args.lines))
         elif args.command == "sources":
             print(format_sources(topo, args.refs, through=args.through))
+        elif args.command == "downstream":
+            fmt = format_consumers if args.any_position else format_downstream
+            print(fmt(topo, args.refs))
         elif args.command == "trips":
             print(format_trips(topo))
         return 0

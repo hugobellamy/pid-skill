@@ -1,6 +1,7 @@
-"""Routes through the piping: between two items (`pid path`), along one line (`pid line`), and back to every
-item that can feed another (`pid sources`). Each walks the whole plant, across sheets, and says for every
-valve on the way its drawn normal position (overlay) and lock."""
+"""Routes through the piping: between two items (`pid path`), along one line (`pid line`), back to every
+item that can feed another (`pid sources`), and forward from an item's discharge or a supply's outlets
+(`pid downstream`). Each walks the whole plant, across sheets, and says for every valve on the way its drawn
+normal position (overlay) and lock."""
 
 from __future__ import annotations
 
@@ -474,3 +475,189 @@ def format_sources(topo: PlantTopology, queries: list[str], through: bool = True
         )
         blocks.append("\n".join(out))
     return "\n\n".join(blocks)
+
+
+# --- downstream with valves in their normal positions ---------------------------------------------------
+
+
+def downstream(topo: PlantTopology, x: ItemRef, limit: int = 400) -> dict:
+    """From x's discharge/outlet nozzles (all its nozzles but suction/inlet when none is named so), through
+    valves that are normally open or of unknown position, not into relief devices, to the first equipment:
+    the lines on the paths to it, the equipment reached, and the normally closed valves that stopped a branch.
+    A branch that ends at another pump's or compressor's discharge is flow against that machine's check valve:
+    it is reported apart and its lines are not counted."""
+    start = x.qualified_key
+    own = [(k, topo.nozzle_owner[k][1]) for k in topo.nozzles_of.get(start, ())]
+    edges0 = [(k, e) for k, _ in own for e in topo.adj.get(k, ())] + [
+        (start, e) for e in topo.adj.get(start, ())
+    ]
+    named_out = [
+        (k, e) for k, e in edges0 if (e.nozzle_at(k) or "") and DISCHARGE.match(e.nozzle_at(k) or "")
+    ]
+    directed_out = [(k, e) for k, e in edges0 if e.direction_from(k) == "->"]
+    not_in = [(k, e) for k, e in edges0 if not SUCTION.match(e.nozzle_at(k) or "")]
+    firsts = named_out or directed_out or not_in
+    res = {
+        "lines": [],
+        "reached": [],
+        "stopped_at": [],
+        "against": [],
+        "from": sorted({e.nozzle_at(k) or "?" for k, e in firsts}),
+    }
+    seen = {start, *(k for k, _ in own)}
+    parent: dict[str, tuple[str | None, PipeEdge]] = {}
+    frontier: list[tuple[ItemRef, PipeEdge, str | None]] = [(e.other(k), e, None) for k, e in firsts]
+    ends: list[str] = []
+    n = 0
+    while frontier and n < limit:
+        cur, via, par = frontier.pop(0)
+        n += 1
+        ck = cur.qualified_key
+        if ck in seen:
+            continue
+        seen.add(ck)
+        parent[ck] = (par, via)
+        owner, nz = owner_of(topo, cur)
+        roles = topo.roles(cur)
+        if owner.qualified_key != ck or "equipment" in roles:
+            if owner.qualified_key == start:
+                continue
+            nzname = nz or via.nozzle_at(ck) or ""
+            if isinstance(owner.obj, MOVER_CLASSES) and DISCHARGE.match(nzname):
+                if all(r.qualified_key != owner.qualified_key for r in res["against"]):
+                    res["against"].append(owner)
+                continue
+            if all(r.qualified_key != owner.qualified_key for r, _ in res["reached"]):
+                res["reached"].append((owner, nz))
+            ends.append(ck)
+            continue
+        if "relief" in roles or isinstance(cur.obj, OpenEnd):
+            continue
+        if roles & {"valve"} and is_closed(topo, cur):
+            res["stopped_at"].append(cur)
+            continue
+        for e in topo.adj.get(ck, ()):
+            o = e.other(ck)
+            if o.qualified_key not in seen:
+                frontier.append((o, e, ck))
+    for end in ends:  # the lines on the path back from each forward end
+        k: str | None = end
+        while k is not None and k in parent:
+            par, edge = parent[k]
+            ln = line_key(edge.line_number)
+            if ln and ln not in res["lines"]:
+                res["lines"].append(ln)
+            k = par
+    return res
+
+
+def format_downstream(topo: PlantTopology, queries: list[str]) -> str:
+    blocks = []
+    for q in queries:
+        x = topo.plant.resolve_one(q)
+        r = downstream(topo, x)
+        xt = object_tag(x.obj) or x.object_id
+        out = [
+            f"=== downstream of {xt} (from nozzle(s) {', '.join(r['from'])}; valves in normal positions) ==="
+        ]
+        out.append("  reaches: " + (", ".join(describe(topo, o, nz) for o, nz in r["reached"]) or "nothing"))
+        out.append("  lines on the way: " + (", ".join(r["lines"]) or "-"))
+        if r["stopped_at"]:
+            out.append(
+                "  stopped at normally closed: " + ", ".join(describe(topo, v) for v in r["stopped_at"])
+            )
+        if r["against"]:
+            out.append(
+                "  not followed (against the check valve at another machine's discharge): "
+                + ", ".join(object_tag(m.obj) or m.object_id for m in r["against"])
+            )
+        blocks.append("\n".join(out))
+    blocks.append(
+        "Relief, drain and vent branches are not followed past their relief device; a standby pump whose "
+        "discharge valve is normally closed reaches nothing."
+    )
+    return "\n\n".join(blocks)
+
+
+def consumers(topo: PlantTopology, starts: list[ItemRef], limit: int = 20000) -> dict[str, dict]:
+    """Forward from the given supplies (equipment outlets, off-page connectors, any items) through valves
+    whatever their position, never against a drawn flow direction and never past a relief device, to the first
+    equipment item on each route (a consumer: the route stops there). For each consumer: whether some route
+    reaches it without passing a check valve, and the check valves on the routes that do pass one."""
+    start_keys = set()
+    queue: list[tuple[str, bool, tuple[str, ...]]] = []
+    for x in starts:
+        own = list(topo.nozzles_of.get(x.qualified_key, ()))
+        start_keys |= {x.qualified_key, *own}
+        # lines may end on a nozzle node or on the item itself: start from both, never from an inlet
+        for k in [k for k in own if nozzle_side(topo.nozzle_owner[k][1]) != "up"] + [x.qualified_key]:
+            queue.append((k, False, ()))
+    found: dict[str, dict] = {}
+    seen: set[tuple[str, bool]] = set()
+    n = 0
+    while queue and n < limit:
+        key, passed_check, checks = queue.pop(0)
+        n += 1
+        if (key, passed_check) in seen:
+            continue
+        seen.add((key, passed_check))
+        for e in topo.adj.get(key, ()):
+            if e.direction_from(key) == "<-":
+                continue  # against the drawn flow
+            if key in start_keys and nozzle_side(e.nozzle_at(key)) == "up":
+                continue  # a supply's own inlet
+            o = e.other(key)
+            ok = o.qualified_key
+            if ok in start_keys:
+                continue
+            owner, nz = owner_of(topo, o)
+            roles = topo.roles(o)
+            if owner.qualified_key != ok or "equipment" in roles:
+                if owner.qualified_key in start_keys:
+                    continue
+                if nozzle_side(nz or e.nozzle_at(ok)) == "down" and e.direction == "undirected":
+                    continue  # met another item at its outlet: flow does not go in there
+                rec = found.setdefault(owner.qualified_key, {"ref": owner, "open": False, "checks": set()})
+                if passed_check:
+                    rec["checks"] |= set(checks)
+                else:
+                    rec["open"] = True
+                continue
+            if "relief" in roles or isinstance(o.obj, OpenEnd):
+                continue
+            pc_ = passed_check
+            ch = checks
+            if "check_valve" in roles:
+                pc_ = True
+                ch = checks + ((object_tag(o.obj) or o.object_id),)
+            queue.append((ok, pc_, ch))
+    return found
+
+
+def format_consumers(topo: PlantTopology, queries: list[str]) -> str:
+    starts = [topo.plant.resolve_one(q) for q in queries]
+    names = ", ".join(object_tag(x.obj) or short_class(x) for x in starts)
+    found = consumers(topo, starts)
+    if not found:
+        return f"Nothing reached downstream of {names} (valves whatever their position)."
+    rows = sorted(found.values(), key=lambda r: object_tag(r["ref"].obj) or "")
+    out = [
+        f"=== equipment reached downstream of {names} ({len(rows)}): through valves whatever their position, "
+        "in the drawn flow direction, the first equipment on each route ===",
+    ]
+    for r in rows:
+        ref = r["ref"]
+        state = (
+            "a route with NO check valve"
+            if r["open"]
+            else "every route through a check valve: " + ", ".join(sorted(r["checks"]))
+        )
+        name = object_tag(ref.obj) or ref.object_id
+        out.append(f"  {name} ({short_class(ref)}) [{ref.sheet_id}]: {state}")
+    no_check = [object_tag(r["ref"].obj) or "?" for r in rows if r["open"]]
+    out.append("  reached by a route with no check valve: " + (", ".join(no_check) or "none"))
+    out.append(
+        "  Where the drawing gives no flow direction a route may also run back up a process line: check any "
+        "item that is not plausibly a user with `pid path`."
+    )
+    return "\n".join(out)
