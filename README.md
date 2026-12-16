@@ -47,12 +47,6 @@ uv run pid view tests/fixtures/demo_plant isolate P-101 -o /tmp/isolate.html
 
 See [docs/FORMAT.md](docs/FORMAT.md) for the folder layout and [SKILL.md](SKILL.md) for the agent instructions.
 
-## Packaging as an agent skill
-
-```sh
-./dev/build-skill.sh          # builds a self-contained skill folder in build/pid/
-```
-
 ## License
 
 Licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
