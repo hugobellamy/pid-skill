@@ -1,0 +1,162 @@
+"""`pid view` part 1: workflow views, flow-ordered layout, and the schematic SVG on the demo plant."""
+
+import html
+import re
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+from pidskill.plant import PlantLookupError, load_plant
+from pidskill.topology import PlantTopology
+from pidskill.values import object_tag
+from pidskill.visual import WORKFLOWS, build_view, kind, layout, schematic_svg
+
+DEMO = Path(__file__).parent / "fixtures" / "demo_plant"
+SVG = "{http://www.w3.org/2000/svg}"
+
+CASES = {
+    "overview": [],
+    "about": ["P-101"],
+    "isolate": ["P-101"],
+    "path": ["P-101", "E-201"],
+    "downstream": ["P-101"],
+    "fail": [],
+}
+
+
+@pytest.fixture(scope="module")
+def topo():
+    return PlantTopology(load_plant(DEMO))
+
+
+def _keys(svg: str, mark: str) -> set[str]:
+    return set(re.findall(rf'class="node [^"]*m-{mark}[^"]*" data-key="([^"]+)"', svg))
+
+
+def _badges(svg: str) -> list[str]:
+    return re.findall(r'<g class="badge"[^>]*><rect[^>]*/><text[^>]*>([^<]*)</text>', svg)
+
+
+@pytest.mark.parametrize("workflow", WORKFLOWS)
+def test_every_workflow_draws_valid_svg(topo, workflow):
+    v = build_view(topo, workflow, CASES[workflow])
+    svg = schematic_svg(topo, v)
+    root = ET.fromstring(svg)
+    assert root.tag == f"{SVG}svg" and "schematic" in root.get("class")
+    drawn = {g.get("data-key") for g in root.iter(f"{SVG}g") if g.get("data-key")}
+    assert drawn == set(v.nodes)
+    assert root.find(f"{SVG}style") is not None and "prefers-color-scheme:dark" in svg
+    assert all(html.escape(t) in svg for t in (v.title, *v.notes))
+
+
+def test_layout_runs_in_flow_order_with_each_item_in_its_own_place(topo):
+    v = build_view(topo, "overview")
+    pos = layout(topo, v)
+    assert set(pos) == set(v.nodes)
+    assert len({(round(x), round(y)) for x, y in pos.values()}) == len(pos)
+    at = {object_tag(r.obj): pos[k] for k, r in v.nodes.items() if object_tag(r.obj)}
+    assert at["T-101"][0] < at["V-101"][0] < at["P-101"][0] < at["CV-101"][0] < at["FV-101"][0]
+    assert at["V-201"][0] < at["E-201"][0] < at["V-202"][0]
+    # an instrument sits above and right of an item it signals
+    x, y = at["LICSA-101"]
+    assert any((x - ox, y - oy) == (38, -52) for ox, oy in (at["T-101"], at["FV-101"]))
+
+
+def test_symbols_by_kind(topo):
+    v = build_view(topo, "overview")
+    kinds = {object_tag(r.obj) or k: kind(topo, r) for k, r in v.nodes.items()}
+    assert kinds["T-101"] == "vessel" and kinds["P-101"] == "pump" and kinds["E-201"] == "exchanger"
+    assert kinds["V-101"] == "valve" and kinds["CV-101"] == "check" and kinds["FV-101"] == "control"
+    assert kinds["PSV-101"] == "relief" and kinds["LICSA-101"] == "instrument"
+    assert kinds["OPC-1"] == kinds["TO-PRODUCT"] == "offpage"
+    svg = schematic_svg(topo, v)
+    for k in ("vessel", "pump", "exchanger", "valve", "check", "control", "relief", "offpage", "instrument"):
+        assert f"node k-{k}" in svg
+    assert 'class="signal"' in svg and 'marker-end="url(#arrow)"' in svg and 'class="edge offpage' in svg
+    assert 'class="lnum"' in svg and ">L-101<" in svg
+    assert '<text class="itag" y="-1">LICSA</text>' in svg  # instrument bubble: letters over number
+
+
+def test_overview_badges_and_plant_area(topo):
+    v = build_view(topo, "overview")
+    svg = schematic_svg(topo, v)
+    assert _keys(svg, "relief") == {"S1:PSV101"}
+    assert {"NO", "FC", "set 9.5 barg", "NO, CSO", "Z-1"} <= set(_badges(svg))
+    assert v.badges["S1:T101"] == "Z-1" and "Area Z-1: Tank Bund holds T-101" in v.notes
+    assert "Relief device" in svg  # legend
+
+
+def test_overview_one_sheet(topo):
+    v = build_view(topo, "overview", sheet_id="PID-001")
+    assert v.sheet == "S1" and v.title.endswith("(sheet S1)")
+    assert v.nodes and all(r.sheet_id == "S1" for r in v.nodes.values())
+    assert not any(e.off_page for e in v.edges.values())
+    assert "NO, CSO" not in _badges(schematic_svg(topo, v))  # V-202 is on S2
+
+
+def test_about_shows_neighbours_to_the_first_equipment(topo):
+    v = build_view(topo, "about", ["P-101"])
+    svg = schematic_svg(topo, v)
+    assert _keys(svg, "target") == {"S1:P101"}
+    assert {"S1:T101", "S1:V101", "S1:CV101", "S1:FV101"} <= set(v.nodes)
+    assert "S2:E201" in v.nodes and "S2:V202" not in v.nodes  # not walked on past the first equipment
+
+
+def test_isolate_marks(topo):
+    v = build_view(topo, "isolate", ["P-101"])
+    svg = schematic_svg(topo, v)
+    assert _keys(svg, "close") == {"S1:V101", "S2:V201"}
+    assert _keys(svg, "target") == {"S1:P101"}
+    assert _keys(svg, "passed") == {"S1:CV101", "S1:FV101"}
+    assert "Close: V-101 (process), V-201 (process)" in v.notes
+    assert "Close to isolate" in svg and "Passed: check or control valve" in svg
+
+
+def test_path_marks_the_route(topo):
+    v = build_view(topo, "path", ["P-101", "E-201"])
+    assert all(v.marks[e] == "route" for e in v.edges)
+    assert v.marks["S1:P101"] == v.marks["S2:E201"] == "target"
+    assert "flow P-101 -> E-201" in v.notes[0]
+    svg = schematic_svg(topo, v)
+    assert 'class="edge e-route"' in svg and 'class="edge offpage e-route"' in svg
+    assert {"S1:CV101", "S1:FV101", "S2:V201"} <= _keys(svg, "route")
+
+
+def test_downstream_marks(topo):
+    v = build_view(topo, "downstream", ["P-101"])
+    assert v.marks["S2:E201"] == "reached" and v.marks["S1:P101"] == "target"
+    assert "P-101: reaches E-201; lines L-201, L-102" in v.notes
+    assert "First equipment reached" in schematic_svg(topo, v)
+
+
+def test_fail_marks_sections(topo):
+    v = build_view(topo, "fail")
+    svg = schematic_svg(topo, v)
+    assert _keys(svg, "failed") == {"S1:FV101"} and "FC → closed" in _badges(svg)
+    assert _keys(svg, "relieved") == {"S1:T101", "S1:P101"}
+    assert _keys(svg, "relief") == {"S1:PSV101"}
+    assert _keys(svg, "vented") == {"S2:E201"}
+    assert "[Blocked in, relieved] P-101, T-101; closed FV-101" in v.notes
+
+
+def test_bad_requests(topo):
+    with pytest.raises(ValueError, match="Unknown view 'tree'"):
+        build_view(topo, "tree")
+    with pytest.raises(ValueError, match="exactly two"):
+        build_view(topo, "path", ["P-101"])
+    with pytest.raises(ValueError, match="needs one or more"):
+        build_view(topo, "isolate")
+    with pytest.raises(PlantLookupError):
+        build_view(topo, "about", ["X-999"])
+    with pytest.raises(KeyError, match="Unknown sheet"):
+        build_view(topo, "overview", sheet_id="S9")
+
+
+def test_a_hostile_plant_name_stays_text():
+    plant = load_plant(DEMO)
+    plant.name = 'Unit <1> & "two"'
+    topo = PlantTopology(plant)
+    svg = schematic_svg(topo, build_view(topo, "isolate", ["P-101"]))
+    root = ET.fromstring(svg)
+    assert root.find(f"{SVG}text").text.startswith('Unit <1> & "two"')
