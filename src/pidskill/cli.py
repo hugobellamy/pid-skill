@@ -34,6 +34,7 @@ from pidskill.routes import (
     format_sources,
 )
 from pidskill.topology import PlantTopology
+from pidskill.window import format_window
 
 MAX_OUTPUT_CHARS = 18_000
 
@@ -143,6 +144,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_relief.add_argument("path")
     p_relief.add_argument("refs", nargs="*", help="Relief devices or the items they protect (omit for all)")
 
+    p_win = command("window", help="Pressure windows: operating < alarm < trip < relief set <= design")
+    p_win.add_argument("path")
+    p_win.add_argument(
+        "--lists",
+        nargs="+",
+        default=[],
+        help="Equipment, instrument and relief lists (CSV/JSON) for the values",
+    )
+
     p_fail = command(
         "fail", help="Loss of instrument air/power: valves to fail positions, closed-in sections, relief"
     )
@@ -217,6 +227,8 @@ def _run(args: argparse.Namespace) -> int:
             print(format_isolation(topo, args.refs, close=args.close, positive=args.blinds))
         elif args.command == "relief":
             print(format_relief(topo, args.refs))
+        elif args.command == "window":
+            print(format_window(topo, args.lists))
         elif args.command == "fail":
             print(format_fail(topo))
         elif args.command == "compare":

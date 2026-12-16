@@ -151,6 +151,15 @@ def test_cli_relief(capsys):
     assert "No relief devices found for P-101." in capsys.readouterr().out
 
 
+def test_cli_window(capsys, tmp_path):
+    assert main(["window", DEMO]) == 0
+    assert "relief 9.5 (PSV-101) <= design 10" in capsys.readouterr().out
+    eq = tmp_path / "equipment.csv"
+    eq.write_text("tag,operating_pressure,design_pressure\nT-101,2,9\n")
+    assert main(["window", DEMO, "--lists", str(eq)]) == 0
+    assert "OUT OF ORDER: relief PSV-101 9.5 > design 9" in capsys.readouterr().out
+
+
 def test_cli_compare(capsys, tmp_path):
     lst = tmp_path / "equipment.csv"
     lst.write_text("tag,sheet\nT-101,1\nP-110,1\nE-201,1\nK-999,2\n")
