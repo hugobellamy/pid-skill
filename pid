@@ -3,4 +3,4 @@ set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export PID_CACHE_DIR="${PID_CACHE_DIR:-$DIR/.cache}"
 # shellcheck disable=SC2086
-exec uv run ${PID_UV_FLAGS:---offline} --quiet --project "$DIR" pid "$@"
+exec uv run ${PID_UV_FLAGS:---frozen} --quiet --project "$DIR" pid "$@"
