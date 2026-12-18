@@ -96,7 +96,10 @@ def test_overview_badges_and_plant_area(topo):
     svg = schematic_svg(topo, v)
     assert _keys(svg, "relief") == {"S1:PSV101"}
     assert {"NO", "FC", "set 9.5 barg", "NO, CSO", "Z-1"} <= set(_badges(svg))
-    assert v.badges["S1:T101"] == "Z-1" and "Area Z-1: Tank Bund holds T-101" in v.notes
+    assert v.area_codes["S1:T101"] == "Z-1" and v.areas["S1:T101"] == "Z-1: Tank Bund"
+    assert "Area Z-1: Tank Bund holds T-101" in v.notes
+    tank_rows = dict(item_info(topo, v, v.nodes["S1:T101"])["rows"])
+    assert tank_rows["area"] == "Z-1: Tank Bund" and "state" not in tank_rows
     assert "Relief device" in svg  # legend
 
 
@@ -183,15 +186,148 @@ def _routes(svg: str) -> dict[str, str]:
 
 
 def test_drawing_isolate_on_the_sheet_as_drawn(topo):
+    # Default (no sheet_id) stacks every drawn sheet the view touches
     v = build_view(topo, "isolate", ["P-101"])
-    svg = drawing_svg(topo, v)  # picks S1: the item asked about is there
+    svg = drawing_svg(topo, v)
     root = ET.fromstring(svg)
     assert root.tag == f"{SVG}svg" and "drawing" in root.get("class")
-    assert '<g id="P101" class="representation-group" data-key="S1:P101"' in svg
-    assert _keys(svg, "target") == {"S1:P101"} and _keys(svg, "close") == {"S1:V101"}
+    assert '<g id="S1-P101" class="representation-group" data-key="S1:P101"' in svg
+    assert '<g id="S2-V201" class="representation-group" data-key="S2:V201"' in svg
+    assert _keys(svg, "target") == {"S1:P101"} and _keys(svg, "close") == {"S1:V101", "S2:V201"}
     assert "Close to isolate" in svg and "Asked about" in svg  # legend
-    assert "Sheet S1 as drawn (its DEXPI diagram, rendered by pyDEXPI)." in v.notes
-    assert "Marked on other sheets: V-201 (S2)" in v.notes
+    assert "Sheets S1, S2 as drawn (their DEXPI diagrams, rendered by pyDEXPI)." in v.notes
+    assert not any(n.startswith("Marked on other sheets:") for n in v.notes)
+
+    # Explicit single sheet stays single-sheet and notes off-sheet marks
+    v1 = build_view(topo, "isolate", ["P-101"])
+    svg1 = drawing_svg(topo, v1, "S1")
+    ET.fromstring(svg1)
+    assert '<g id="P101" class="representation-group" data-key="S1:P101"' in svg1
+    assert _keys(svg1, "target") == {"S1:P101"} and _keys(svg1, "close") == {"S1:V101"}
+    assert "Sheet S1 as drawn (its DEXPI diagram, rendered by pyDEXPI)." in v1.notes
+    assert "Marked on other sheets: V-201 (S2)" in v1.notes
+
+
+def test_drawing_layer_classes_state_badges_and_legend(topo):
+    v = build_view(topo, "overview")
+    svg = drawing_svg(topo, v)
+    root = ET.fromstring(svg)
+
+    def by_class(name: str) -> list[ET.Element]:
+        return [el for el in root.iter() if name in (el.get("class") or "").split()]
+
+    # Instruments and signal lines carry layer classes for the instruments tick box
+    inst_ids = {el.get("id") for el in by_class("k-instrument")}
+    sig_ids = {el.get("id") for el in by_class("signal")}
+    assert {"S1-PIF101", "S1-PSG101", "S1-AS101", "S1-CA101", "S2-PIF201"} <= inst_ids
+    assert {"S1-MLF101", "S1-SCF101"} <= sig_ids
+
+    # DEXPI line-number labels carry lnum for the line numbers tick box
+    lnums = by_class("lnum")
+    assert lnums and any("DN 50-L-101-CS-150" in "".join(el.itertext()) for el in lnums)
+
+    # Valve & relief pills use .badge; legend examples use .pill so states toggle leaves the legend alone
+    badge_texts = {"".join(el.itertext()) for el in by_class("badge")}
+    assert {"NO", "FC", "set 9.5 barg", "NO, CSO"} <= badge_texts
+    legends = by_class("legend")
+    assert len(legends) == 1
+    assert any("Valve state badges:" in "".join(el.itertext()) for el in legends)
+    assert len(by_class("pill")) == 5
+
+    # Element IDs stay unique across stacked sheets
+    ids = [el.get("id") for el in root.iter() if el.get("id")]
+    assert len(ids) == len(set(ids))
+
+
+def test_drawing_custom_label_line_numbers_and_inline_instrument_not_hidden():
+    from pydexpi.pydexpi_classes import pydexpi_classes as pc
+    from pydexpi.pydexpi_classes.core import diagram as dg
+
+    plant = load_plant(DEMO)
+    s1 = plant.sheet("S1")
+    # Reuse valid stroke / text elements already on the sheet to build synthetic diagram elements
+    sample_pl = next(
+        el
+        for g in s1.model.diagram.groups
+        for cg in getattr(g, "groups", None) or []
+        for el in getattr(cg, "elements", None) or []
+        if isinstance(el, dg.PolyLine)
+    )
+    sample_txt = next(
+        el
+        for g in s1.model.diagram.groups
+        for cg in getattr(g, "groups", None) or []
+        for el in getattr(cg, "elements", None) or []
+        if isinstance(el, dg.Text)
+    )
+    ime = pc.FlowMeasuringElement(id="FE101")
+    s1.model.diagram.groups.append(
+        dg.RepresentationGroup(
+            id="G_FE101",
+            represents=ime,
+            groups=[
+                dg.Static(
+                    id="ST_FE101",
+                    elements=[
+                        sample_pl.model_copy(
+                            update={"id": "PL_FE", "points": [dg.Point(x=120, y=172), dg.Point(x=125, y=172)]}
+                        )
+                    ],
+                )
+            ],
+        )
+    )
+    s1.model.diagram.groups.append(
+        pc.CustomLabel(
+            id="CL_LNUM",
+            elements=[
+                sample_txt.model_copy(
+                    update={"id": "T_LNUM", "text": 'N2-1/4"-PP-001', "position": dg.Point(x=150, y=150)}
+                )
+            ],
+        )
+    )
+    topo = PlantTopology(plant)
+    svg = drawing_svg(topo, build_view(topo, "overview"), "S1")
+    root = ET.fromstring(svg)
+
+    fe_el = next(el for el in root.iter() if el.get("id") == "FE101")
+    assert "k-instrument" not in (fe_el.get("class") or "").split()
+
+    lnum_texts = [el.text for el in root.iter(f"{SVG}text") if "lnum" in (el.get("class") or "").split()]
+    assert 'N2-1/4"-PP-001' in lnum_texts
+    # Title block and notes in CustomLabel must NOT be tagged as line numbers
+    assert "Two-Sheet Demo Plant" not in lnum_texts
+
+
+def test_plant_area_code_fc_does_not_leak_into_state():
+    from pydexpi.pydexpi_classes import pydexpi_classes as pc
+
+    plant = load_plant(DEMO)
+    s1 = plant.sheet("S1")
+    z1 = next(o for o in s1.objects() if isinstance(o, pc.PlantArea))
+    z1.plantAreaIdentificationCode = "FC"
+    z1.plantAreaName = "Fume Cupboard"
+    topo = PlantTopology(plant)
+    v = build_view(topo, "overview")
+    rows = dict(item_info(topo, v, v.nodes["S1:T101"])["rows"])
+    assert "state" not in rows
+    assert rows["area"] == "FC: Fume Cupboard"
+    # Drawing state badges only reflect valve/relief states, never plant area codes
+    assert "T-101 FC" not in drawing_svg(topo, v, "S1")
+
+
+def test_html_drawing_multi_sheet_and_offpage_partners(topo):
+    v = build_view(topo, "overview")
+    page = render(topo, v, "html", "drawing")
+    data = _data(page)
+    assert [s["id"] for s in data["sheets"]] == ["S1", "S2"]
+    assert data["partners"]["S1:OPC1_OUT"] == "S2:OPC1_IN"
+    assert data["partners"]["S2:OPC1_IN"] == "S1:OPC1_OUT"
+    assert data["boxes"]["S1:OPC1_OUT"][1] < 297
+    assert data["boxes"]["S2:OPC1_IN"][1] > 297
+    assert "#stage > svg" in page
+    assert "data.sheets.length > 1" in page
 
 
 def test_drawing_halo_hugs_the_symbol(topo):

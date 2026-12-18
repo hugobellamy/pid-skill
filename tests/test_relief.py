@@ -107,3 +107,23 @@ def test_relief_puts_devices_behind_closed_valves_apart(annulus_topo):
     assert "PSV-13" in apart and "PSV-14" in apart and "PSV-13" not in head
     assert "normally-closed valve (NC, LC, CSC)" in apart
     assert "could isolate the relief (not locked or car-sealed open): HV-13" in apart
+
+
+def test_secondary_chamber_with_multilanguage_description():
+    from pidskill.relief import is_secondary_chamber
+
+    def mls(text: str) -> pc.MultiLanguageString:
+        return pc.MultiLanguageString(
+            singleLanguageStrings=[pc.SingleLanguageString(language="en", value=text)]
+        )
+
+    vessel = pc.Vessel(
+        id="V_MLS",
+        tagName="V-10",
+        chambers=[
+            pc.Chamber(id="CH_PROC", subTagName="Process", chamberDescription=mls("Main process chamber")),
+            pc.Chamber(id="CH_COOL", subTagName="Purge", chamberDescription=mls("Cooling jacket & purge")),
+        ],
+    )
+    assert is_secondary_chamber(vessel, "Purge") is True
+    assert is_secondary_chamber(vessel, "Process") is False
