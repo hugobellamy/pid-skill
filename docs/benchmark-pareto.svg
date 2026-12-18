@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="pidbench" viewBox="0 0 720 300" width="720" height="300">
+<style>
+.pidbench {
+  --ink: #1f2937;
+  --paper: #ffffff;
+  --muted: #6b7280;
+  --pipe: #4b5563;
+  --grid: #e5e7eb;
+  --axis: #d1d5db;
+  --accent: #16a34a;
+  --halo: 0.14;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  .pidbench {
+    --ink: #e5e7eb;
+    --paper: #111827;
+    --muted: #9ca3af;
+    --pipe: #9ca3af;
+    --grid: #1f2937;
+    --axis: #374151;
+    --accent: #22c55e;
+    --halo: 0.22;
+  }
+}
+.pidbench .paper { fill: var(--paper); }
+.pidbench .grid { stroke: var(--grid); stroke-width: 1; }
+.pidbench .grid-v { stroke: var(--grid); stroke-width: 1; stroke-dasharray: 2 4; }
+.pidbench .axis { stroke: var(--axis); stroke-width: 1.2; }
+.pidbench .tick { font-size: 10.5px; fill: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+.pidbench .axis-label { font-size: 11px; fill: var(--muted); }
+.pidbench .frontier { stroke: var(--accent); stroke-width: 2.2; fill: none; }
+.pidbench .guide { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 4; opacity: 0.55; }
+.pidbench .delta-arrow { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-dasharray: 4 3; }
+.pidbench .pt-base { fill: var(--paper); stroke: var(--pipe); stroke-width: 2; }
+.pidbench .pt-halo { fill: var(--accent); fill-opacity: var(--halo); stroke: var(--accent); stroke-width: 1.5; stroke-opacity: 0.45; }
+.pidbench .pt-skill { fill: var(--accent); stroke: var(--paper); stroke-width: 2; }
+.pidbench .lbl-main { font-size: 12px; font-weight: 600; fill: var(--ink); }
+.pidbench .lbl-muted { font-size: 11.5px; font-weight: 500; fill: var(--muted); }
+.pidbench .badge rect { fill: var(--paper); stroke: var(--accent); stroke-width: 1; }
+.pidbench .badge text { font-size: 10px; font-weight: 600; fill: var(--accent); font-family: ui-monospace, Menlo, monospace; }
+.pidbench .legend text { font-size: 11px; fill: var(--muted); }
+</style>
+
+<rect class="paper" width="720" height="300" />
+
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent)" />
+  </marker>
+</defs>
+
+<g>
+  <line class="grid" x1="64" y1="223" x2="688" y2="223" />
+  <line class="grid" x1="64" y1="173" x2="688" y2="173" />
+  <line class="grid" x1="64" y1="124" x2="688" y2="124" />
+  <line class="grid" x1="64" y1="74"  x2="688" y2="74" />
+  <line class="grid" x1="64" y1="24"  x2="688" y2="24" />
+</g>
+
+<g>
+  <line class="grid-v" x1="111" y1="24" x2="111" y2="248" />
+  <line class="grid-v" x1="260" y1="24" x2="260" y2="248" />
+  <line class="grid-v" x1="372" y1="24" x2="372" y2="248" />
+  <line class="grid-v" x1="485" y1="24" x2="485" y2="248" />
+  <line class="grid-v" x1="633" y1="24" x2="633" y2="248" />
+</g>
+
+<line class="axis" x1="64" y1="248" x2="688" y2="248" />
+<line class="axis" x1="64" y1="24"  x2="64"  y2="248" />
+
+<g text-anchor="end">
+  <text class="tick" x="56" y="227">84%</text>
+  <text class="tick" x="56" y="177">86%</text>
+  <text class="tick" x="56" y="128">88%</text>
+  <text class="tick" x="56" y="78">90%</text>
+  <text class="tick" x="56" y="28">92%</text>
+</g>
+
+<g text-anchor="middle">
+  <text class="tick" x="111" y="266">$0.02</text>
+  <text class="tick" x="260" y="266">$0.05</text>
+  <text class="tick" x="372" y="266">$0.10</text>
+  <text class="tick" x="485" y="266">$0.20</text>
+  <text class="tick" x="633" y="266">$0.50</text>
+</g>
+
+<text class="axis-label" x="376" y="287" text-anchor="middle">Cost / task (USD, log scale)</text>
+<text class="axis-label" x="18" y="136" text-anchor="middle" transform="rotate(-90 18 136)">Score</text>
+
+<line class="frontier" x1="147" y1="79" x2="578" y2="64" />
+
+<line class="guide" x1="159" y1="79" x2="614" y2="79" />
+<line class="guide" x1="614" y1="79" x2="614" y2="115" />
+
+<path class="delta-arrow" d="M 316 180 Q 230 148 156 87" marker-end="url(#arr)" />
+<g class="badge" transform="translate(242, 120)">
+  <rect width="128" height="18" rx="9" />
+  <text x="64" y="12.5" text-anchor="middle">&#x2212;66% cost, +4.2 pts</text>
+</g>
+
+<path class="delta-arrow" d="M 609 115 L 583 74" marker-end="url(#arr)" />
+<g class="badge" transform="translate(460, 102)">
+  <rect width="126" height="18" rx="9" />
+  <text x="63" y="12.5" text-anchor="middle">&#x2212;20% cost, +2.4 pts</text>
+</g>
+
+<g>
+  <circle class="pt-base" cx="325" cy="186" r="6" />
+  <text class="lbl-muted" x="338" y="190">Haiku 5.5</text>
+
+  <circle class="pt-base" cx="614" cy="124" r="6" />
+  <text class="lbl-muted" x="614" y="145" text-anchor="middle">Opus 5.5</text>
+</g>
+
+<g>
+  <circle class="pt-halo" cx="147" cy="79" r="12" />
+  <circle class="pt-skill" cx="147" cy="79" r="6.5" />
+  <text class="lbl-main" x="147" y="57" text-anchor="middle">Haiku 5.5 + pid-skill</text>
+
+  <circle class="pt-halo" cx="578" cy="64" r="12" />
+  <circle class="pt-skill" cx="578" cy="64" r="6.5" />
+  <text class="lbl-main" x="578" y="42" text-anchor="middle">Opus 5.5 + pid-skill</text>
+</g>
+
+<g class="legend" transform="translate(82, 223)">
+  <circle class="pt-skill" cx="6" cy="0" r="5" />
+  <text x="16" y="4">pid-skill</text>
+  <circle class="pt-base" cx="84" cy="0" r="5" />
+  <text x="94" y="4">Files only</text>
+</g>
+</svg>
