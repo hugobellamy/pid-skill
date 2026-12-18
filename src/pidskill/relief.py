@@ -12,7 +12,7 @@ from pidskill.neighbours import describe, line_key, owner_of
 from pidskill.plant import ItemRef
 from pidskill.states import is_closed, secured_open
 from pidskill.topology import OpenEnd, PipeEdge, PlantTopology
-from pidskill.values import clean_value, design_pressures, fmt_quantity, object_tag
+from pidskill.values import clean_value, design_pressures, fmt_quantity, mls_text, object_tag
 
 _DISCHARGE_CLASSES = (pc.Funnel, pc.Silencer, pc.WasteGasEmitter)
 # a chamber that is not the process side: a jacket, vacuum annulus or outer vessel, a heating or cooling coil
@@ -40,7 +40,7 @@ def _chamber_words(ch) -> str:
         for x in (
             clean_value(getattr(ch, "subTagName", None)) or ch.id,
             fn.value if fn is not None else None,
-            clean_value(getattr(ch, "chamberDescription", None)),
+            mls_text(getattr(ch, "chamberDescription", None)),
         )
         if x
     )

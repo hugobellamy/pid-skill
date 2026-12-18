@@ -15,6 +15,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from lxml import etree
 from pydexpi.exports.svg_export import DrawDiagram
 from pydexpi.pydexpi_classes import pydexpi_classes as pc
 from pydexpi.pydexpi_classes.core import diagram as dg
@@ -60,8 +61,12 @@ class View:
     edges: dict[str, PipeEdge] = field(default_factory=dict)
     signals: list[tuple[str, str]] = field(default_factory=list)  # (instrument key, item key)
     marks: dict[str, str] = field(default_factory=dict)  # item key or edge id -> mark
-    badges: dict[str, str] = field(default_factory=dict)  # extra badge text by item key
+    badges: dict[str, str] = field(default_factory=dict)  # extra state/workflow badge text by item key
+    areas: dict[str, str] = field(default_factory=dict)  # plant area display name by item key
+    area_codes: dict[str, str] = field(default_factory=dict)  # short area code by item key (for schematics)
     sheet: str | None = None
+    regions: list[dict] = field(default_factory=list)  # sheet regions in rendered drawing coordinates
+    boxes: dict[str, list[float]] = field(default_factory=dict)  # item boxes in rendered SVG coordinates
 
 
 # --- building views ---------------------------------------------------------------------------------------
@@ -167,7 +172,9 @@ def build_view(
             members = [r for r in area.members if r.qualified_key in v.nodes]
             if members:
                 v.notes.append(f"Area {area.name} holds {_tags(members)}")
-                v.badges.update({r.qualified_key: _area_code(area) for r in members})
+                code = _area_code(area)
+                v.areas.update({r.qualified_key: area.name for r in members})
+                v.area_codes.update({r.qualified_key: code for r in members})
         _add_instruments(topo, v)
     elif workflow == "about":
         ends = {"equipment", "relief"}
@@ -287,7 +294,7 @@ def _attr_text(val) -> str | None:
 
 
 def item_info(topo: PlantTopology, v: View, ref: ItemRef) -> dict:
-    """The inspector panel's rows for one item: class, sheet, state, attributes, lines, instruments, notes."""
+    """Inspector rows for one item: class, sheet, state, area, attributes, lines, instruments, notes."""
     plant, key = topo.plant, ref.qualified_key
     sheet = plant.sheet(ref.sheet_id)
     rows = [["class", type(ref.obj).__name__], ["sheet", f"{sheet.id} {sheet.drawing_number or ''}".strip()]]
@@ -295,6 +302,8 @@ def item_info(topo: PlantTopology, v: View, ref: ItemRef) -> dict:
         rows.append(["in this view", MARKS[v.marks[key]][1]])
     if b := badge(topo, v, ref):
         rows.append(["state", b])
+    if area := v.areas.get(key):
+        rows.append(["area", area])
     for name in type(ref.obj).model_fields:
         if name not in ("id", "uri") and (text := _attr_text(getattr(ref.obj, name, None))):
             rows.append([name, text])
@@ -339,17 +348,25 @@ STYLE = """
  font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}
 @media (prefers-color-scheme:dark){
  .pidview{--ink:#e5e7eb;--paper:#111827;--muted:#9ca3af;--pipe:#9ca3af;--halo:.24}}
-.pidview .paper{fill:var(--paper)} .pidview text{fill:var(--ink)} .pidview .node{cursor:pointer}
-.pidview .s{fill:var(--paper);stroke:var(--ink);stroke-width:1.6} .pidview .f{fill:var(--ink)}
-.pidview .edge{fill:none;stroke:var(--pipe);stroke-width:1.6} .pidview .offpage{stroke-dasharray:6 4}
-.pidview .signal{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}
-.pidview .tag{font-size:11px;font-weight:600;text-anchor:middle}
-.pidview .itag{font-size:8px;text-anchor:middle}
-.pidview .lnum{font-size:9px;fill:var(--muted);font-family:ui-monospace,Menlo,monospace}
-.pidview .badge rect{fill:var(--paper);stroke:var(--muted);stroke-width:.8}
-.pidview .badge text{font-size:9px}
-.pidview .title{font-size:17px;font-weight:700} .pidview .note{font-size:12px;fill:var(--muted)}
-.pidview .legend text{font-size:11px}
+.pidview .paper{fill:var(--paper)} .pidview .page{fill:var(--bg,var(--paper))}
+.pidview .node,.pidview.drawing [data-key]{cursor:pointer}
+.pidview.schematic text{fill:var(--ink)}
+.pidview.schematic .s{fill:var(--paper);stroke:var(--ink);stroke-width:1.6}
+.pidview.schematic .f{fill:var(--ink)}
+.pidview.schematic .edge{fill:none;stroke:var(--pipe);stroke-width:1.6}
+.pidview.schematic .offpage{stroke-dasharray:6 4}
+.pidview.schematic .signal{fill:none;stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3}
+.pidview.schematic .tag{font-size:11px;font-weight:600;text-anchor:middle}
+.pidview.schematic .itag{font-size:8px;text-anchor:middle}
+.pidview.schematic .lnum{font-size:9px;fill:var(--muted);font-family:ui-monospace,Menlo,monospace}
+.pidview.schematic .badge rect{fill:var(--paper);stroke:var(--muted);stroke-width:.8}
+.pidview.schematic .badge text{font-size:9px}
+.pidview.schematic .title{font-size:17px;font-weight:700}
+.pidview.schematic .note{font-size:12px;fill:var(--muted)}
+.pidview.schematic .legend text{font-size:11px}
+.pidview.drawing .legend text,.pidview.drawing .title{fill:var(--ink)}
+.pidview.drawing .badge rect,.pidview.drawing .pill rect{fill:#fff;fill-opacity:.88}
+.pidview.drawing .badge text,.pidview.drawing .pill text{font-weight:600}
 """ + "".join(
     f".pidview .m-{m} .halo{{stroke:{c};fill:{c};fill-opacity:var(--halo);stroke-width:2.5}}"
     f".pidview .e-{m}{{stroke:{c};stroke-width:3.5}}\n"
@@ -520,6 +537,8 @@ def _edge_path(p1, p2, w1: float, w2: float) -> tuple[str, tuple[float, float]]:
 
 def schematic_svg(topo: PlantTopology, v: View) -> str:
     """The view as a self-contained SVG: flow-ordered P&ID symbols, marks, badges, signals and a legend."""
+    v.regions = []
+    v.boxes = {}
     pos = layout(topo, v)
     kinds = {k: kind(topo, r) for k, r in v.nodes.items()}
     xs, ys = [p[0] for p in pos.values()] or [0], [p[1] for p in pos.values()] or [0]
@@ -565,7 +584,10 @@ def schematic_svg(topo: PlantTopology, v: View) -> str:
             ]
         elif tag and kinds[k] != "node":
             parts.append(_el("text", _esc(tag), class_="tag", y=hh + 16))
-        if (bd := badge(topo, v, ref)) and kinds[k] != "instrument":
+        bd = badge(topo, v, ref)
+        if not bd and not (topo.roles(ref) & {"valve", "relief"}):
+            bd = v.area_codes.get(k, "")
+        if bd and kinds[k] != "instrument":
             inner = _el("rect", width=6 * len(bd) + 8, height=14, rx=7) + _el("text", _esc(bd), x=4, y=10)
             parts.append(_el("g", inner, class_="badge", transform=f"translate({hw - 4},{-hh - 20})"))
         parts.append(_el("title", _esc(describe(topo, ref))))
@@ -585,7 +607,80 @@ def schematic_svg(topo: PlantTopology, v: View) -> str:
     return _svg_root("schematic", f"0 0 {w:.0f} {h:.0f}", w, h, "\n".join(out))
 
 
-# --- drawing: the sheet as drawn, with the view's items marked ----------------------------------------------
+# --- drawing: the sheet(s) as drawn, with layer classes, state badges and workflow marks --------------------
+
+_INSTRUMENT_DRAWING_CLASSES: tuple[type, ...] = (
+    pc.ProcessInstrumentationFunction,
+    pc.ProcessSignalGeneratingFunction,
+    pc.InstrumentationLoopFunction,
+    pc.MeasuringSystem,
+    pc.MeasuringElement,
+    pc.Transmitter,
+    pc.SignalOffPageConnector,
+    pc.ActuatingFunction,
+    pc.ActuatingSystem,
+    pc.ActuatingElectricalFunction,
+    pc.ActuatingElectricalSystem,
+    pc.ControlledActuator,
+    pc.Positioner,
+    pc.OperatedValveReference,
+)
+_LINE_LABEL_GROUPS = frozenset({"pipingnetworksystemlabel", "pipingnetworksegmentlabel"})
+_FALLBACK_LABEL_GROUPS = frozenset({"customlabel", "label"})
+_NON_LINE_OWNERS = (pc.MetaData, pc.Note, pc.PlantArea)
+_LINE_NUMBER_RE = re.compile(
+    r'^(?:DN\s*\d+[\s-]+[A-Z0-9-]+|[A-Z][A-Z0-9]*-(?:\d+(?:/\d+)?"|\d+MM)-[A-Z0-9]+-\d+[A-Z]?)$'
+)
+_STATE_COLOURS = (
+    (re.compile(r"\b(NC|LC|CSC)\b"), "#b91c1c"),
+    (re.compile(r"\bset\b"), "#7c3aed"),
+    (re.compile(r"\bthrottled\b"), "#1d4ed8"),
+    (re.compile(r"\b(NO|LO|CSO)\b"), "#15803d"),
+)
+_STATE_LEGEND = (
+    ("NO", "normally open"),
+    ("NC", "normally closed (LO / LC: locked)"),
+    ("throttled", "control or regulating valve"),
+    ("FC / FO", "fails closed / open on loss of air or power"),
+    ("set", "relief set pressure"),
+)
+
+
+def _state_colour(text: str) -> str:
+    return next((c for pat, c in _STATE_COLOURS if pat.search(text)), "#374151")
+
+
+def _text_width(text: str, size: float, bold: bool = False) -> float:
+    """Rough sans-serif width in drawing units; `view.html` refines pill widths with `getBBox()` on load."""
+    em = sum(0.3 if c in " ,.:;/()" else 0.67 if c.isupper() or c.isdigit() else 0.55 for c in text)
+    return em * size * (1.05 if bold else 1.0)
+
+
+def _badge_el(text: str, x: float, y: float, u: float, cls: str = "badge") -> etree._Element:
+    """A compact state pill with its left edge at `x` and vertical centre at `y` (drawing units)."""
+    fs, h, pad = 1.1 * u, 1.6 * u, 0.42 * u
+    w = _text_width(text, fs, bold=True) + 2 * pad
+    colour = _state_colour(text)
+    g = etree.Element("g", {"class": cls, "transform": f"translate({x:.2f},{y - h / 2:.2f})"})
+    etree.SubElement(
+        g,
+        "rect",
+        width=f"{w:.2f}",
+        height=f"{h:.2f}",
+        rx=f"{h / 2:.2f}",
+        stroke=colour,
+        **{"stroke-width": f"{0.13 * u:.2f}"},
+    )
+    t = etree.SubElement(
+        g,
+        "text",
+        x=f"{pad:.2f}",
+        y=f"{h * 0.72:.2f}",
+        fill=colour,
+        **{"font-size": f"{fs:.2f}", "font-family": "Arial, sans-serif", "font-weight": "600"},
+    )
+    t.text = text
+    return g
 
 
 def _points(el) -> list[tuple[float, float]]:
@@ -635,9 +730,81 @@ def _geometry(diagram, sheet_id: str) -> tuple[dict[str, Box], dict[str, list]]:
     return boxes, lines
 
 
-def _overlay(topo: PlantTopology, v: View, boxes: dict[str, Box], lines: dict[str, list], vb: Box) -> str:
-    """Halos, callout tags, route highlights and a legend over a drawing, in the drawing's own coordinates."""
-    vx, vy, vw, vh = vb
+def _represented_objects(diagram) -> dict[str, object]:
+    """DEXPI id -> model object represented by each `RepresentationGroup` in `diagram`."""
+    out: dict[str, object] = {}
+
+    def walk(group) -> None:
+        for g in getattr(group, "groups", None) or []:
+            if isinstance(g, dg.RepresentationGroup):
+                if g.represents is not None:
+                    out[g.represents.id] = g.represents
+                walk(g)
+
+    walk(diagram)
+    return out
+
+
+def _own_texts(group: etree._Element) -> list[tuple[str, float, float, float, str]]:
+    """Horizontal `<text>` elements owned directly by `group` (not inside nested representation groups)."""
+    out: list[tuple[str, float, float, float, str]] = []
+    for child in group:
+        if child.tag == "g" and "representation-group" in (child.get("class") or "").split():
+            continue
+        if child.tag == "text":
+            if not child.get("transform"):
+                out.append(
+                    (
+                        (child.text or "").strip(),
+                        float(child.get("x", 0)),
+                        float(child.get("y", 0)),
+                        float(child.get("font-size", 2.5)),
+                        child.get("text-anchor", "middle"),
+                    )
+                )
+        elif len(child):
+            out.extend(_own_texts(child))
+    return out
+
+
+def _sheet_line_numbers(topo: PlantTopology, sheet: Sheet) -> list[str]:
+    """Line and segment numbers known on `sheet`, longest first."""
+    nums: set[str] = set()
+    pm = sheet.plant_model
+    for pns in (getattr(pm, "pipingNetworkSystems", None) or []) if pm else ():
+        if ln := clean_value(getattr(pns, "lineNumber", None)):
+            nums.add(ln)
+        for seg in getattr(pns, "segments", None) or []:
+            if sn := clean_value(getattr(seg, "segmentNumber", None)):
+                nums.add(sn)
+    for e in topo.pipe_edges:
+        if e.sheet_id == sheet.id and e.line_number:
+            nums.add(e.line_number)
+    return sorted(nums, key=len, reverse=True)
+
+
+def _is_line_text(text: str, sheet_lines: list[str]) -> bool:
+    if not text:
+        return False
+    for ln in sheet_lines:
+        if text == ln or re.search(rf"(?:^|[\s\-/]){re.escape(ln)}(?:$|[\s\-/])", text):
+            return True
+    return bool(_LINE_NUMBER_RE.match(text))
+
+
+def _add_class(el: etree._Element, *names: str) -> None:
+    cur = (el.get("class") or "").split()
+    for name in names:
+        if name and name not in cur:
+            cur.append(name)
+    el.set("class", " ".join(cur))
+
+
+def _overlay_el(
+    topo: PlantTopology, v: View, boxes: dict[str, Box], lines: dict[str, list], vb: Box
+) -> tuple[etree._Element | None, set[str]]:
+    """Halos, callout tags and route highlights over one sheet, in that sheet's own coordinates."""
+    _, _, vw, vh = vb
     u = max(vw, vh) / 220
     out, shown = [], set()
     for key, mark in v.marks.items():
@@ -661,11 +828,165 @@ def _overlay(topo: PlantTopology, v: View, boxes: dict[str, Box], lines: dict[st
         inner += _el("text", _esc(label), x=box[2] + p, y=box[1] - p * 1.4, style=style)
         inner += _el("title", _esc(describe(topo, ref)))
         out.append(_el("g", inner, class_=f"node m-{mark}", data_key=key))
-    if used := [m for m in MARKS if m in shown]:
-        out.append(_legend(used, vx + 3 * u, vy + 6 * u, u / 4.5))
-    title_style = f"font-size:{3 * u:.2f}px"
-    out.append(_el("text", _esc(v.title), class_="title", x=vx + 3 * u, y=vy + vh - 2 * u, style=title_style))
-    return _el("g", "\n".join(out), class_="pv-overlay", style=f"font-size:{2.4 * u:.2f}px")
+    if not out:
+        return None, shown
+    snippet = _el("g", "\n".join(out), class_="pv-overlay", style=f"font-size:{2.4 * u:.2f}px")
+    return etree.fromstring(snippet.encode("utf-8")), shown
+
+
+def _drawing_legend(
+    used: list[str], has_badges: bool, width: float, x0: float, y0: float, u: float
+) -> tuple[etree._Element | None, float]:
+    """Legend strip below the drawing(s): workflow mark swatches and/or valve-state badge key."""
+    if not used and not has_badges:
+        return None, 0.0
+    g = etree.Element("g", {"class": "legend", "transform": f"translate({x0:.2f},{y0:.2f})"})
+    max_x = max(width - 4 * u, 40 * u)
+    fs = 1.25 * u
+    row_h = 2.6 * u
+    cy = 1.6 * u
+    if used:
+        cx = 2 * u
+        sw, sh = 3.2 * u, 1.8 * u
+        for m in used:
+            colour, label = MARKS[m]
+            item_w = sw + 0.8 * u + _text_width(label, fs) + 3.2 * u
+            if cx > 2 * u and cx + item_w > max_x:
+                cx, cy = 2 * u, cy + row_h
+            etree.SubElement(
+                g,
+                "rect",
+                x=f"{cx:.2f}",
+                y=f"{cy - sh * 0.72:.2f}",
+                width=f"{sw:.2f}",
+                height=f"{sh:.2f}",
+                rx=f"{0.4 * u:.2f}",
+                fill=colour,
+                stroke=colour,
+                **{"fill-opacity": "0.35", "stroke-width": f"{0.25 * u:.2f}"},
+            )
+            t = etree.SubElement(
+                g,
+                "text",
+                x=f"{cx + sw + 0.8 * u:.2f}",
+                y=f"{cy:.2f}",
+                **{"font-size": f"{fs:.2f}", "font-family": "Arial, sans-serif"},
+            )
+            t.text = label
+            cx += item_w
+        cy += row_h + (0.8 * u if has_badges else 0.0)
+    if has_badges:
+        hd = etree.SubElement(
+            g,
+            "text",
+            x=f"{2 * u:.2f}",
+            y=f"{cy:.2f}",
+            **{"font-size": f"{1.35 * u:.2f}", "font-family": "Arial, sans-serif", "font-weight": "700"},
+        )
+        hd.text = "Valve state badges:"
+        cy += 2.4 * u
+        cx = 2 * u
+        pill_fs = 1.1 * u
+        for label, meaning in _STATE_LEGEND:
+            pw = _text_width(label, pill_fs, bold=True) + 0.84 * u
+            item_w = pw + 1.1 * u + _text_width(meaning, fs) + 3.2 * u
+            if cx > 2 * u and cx + item_w > max_x:
+                cx, cy = 2 * u, cy + row_h
+            g.append(_badge_el(label, cx, cy - 0.35 * u, u, cls="pill"))
+            tx = cx + pw + 1.1 * u
+            d = etree.SubElement(
+                g,
+                "text",
+                x=f"{tx:.2f}",
+                y=f"{cy:.2f}",
+                **{"font-size": f"{fs:.2f}", "font-family": "Arial, sans-serif"},
+            )
+            d.text = meaning
+            cx += item_w
+        cy += 1.6 * u
+    return g, cy + u
+
+
+def _sheet_diagram(sheet: Sheet):
+    diagram = sheet.model.diagram
+    return diagram[0] if isinstance(diagram, list) and diagram else diagram
+
+
+def _render_sheet(
+    topo: PlantTopology, v: View, sheet: Sheet, *, prefix_ids: bool
+) -> tuple[etree._Element, Box, dict[str, Box], set[str], bool]:
+    """Render one DEXPI sheet as an `lxml` `<svg>` with layers, `data-key`, state badges and overlay."""
+    diagram = _sheet_diagram(sheet)
+    if not diagram:
+        raise ValueError(f"Sheet {sheet.id} has no DEXPI Diagram geometry to draw: use the schematic view.")
+    root = DrawDiagram(diagram, pretty=True).draw_svg(return_element=True)
+    vb = tuple(float(n) for n in root.get("viewBox").split())
+    _, _, vw, vh = vb
+    u = max(vw, vh) / 220
+
+    reps = _represented_objects(diagram)
+    sheet_lines = _sheet_line_numbers(topo, sheet)
+    labels: dict[str, list[tuple[str, float, float, float, str]]] = {}
+
+    def walk(el: etree._Element, owner: object | None) -> None:
+        if el.tag == "g":
+            classes = (el.get("class") or "").split()
+            gid = el.get("id")
+            if prefix_ids and gid:
+                el.set("id", f"{sheet.id}-{gid}")
+            if "representation-group" in classes and gid:
+                rep = reps.get(gid)
+                owner = rep if rep is not None else owner
+                key = f"{sheet.id}:{gid}"
+                labels[key] = _own_texts(el)
+                if isinstance(rep, pc.SignalConveyingFunction):
+                    _add_class(el, "signal")
+                elif isinstance(rep, _INSTRUMENT_DRAWING_CLASSES):
+                    _add_class(el, "k-instrument")
+                if key in v.nodes:
+                    el.set("data-key", key)
+            elif any(c in _LINE_LABEL_GROUPS for c in classes):
+                _add_class(el, "lnum")
+            elif any(c in _FALLBACK_LABEL_GROUPS for c in classes) and not isinstance(
+                owner, _NON_LINE_OWNERS
+            ):
+                for t in el.iter("text"):
+                    if _is_line_text((t.text or "").strip(), sheet_lines):
+                        _add_class(t, "lnum")
+        for child in el:
+            walk(child, owner)
+
+    walk(root, None)
+
+    boxes, lines = _geometry(diagram, sheet.id)
+    badges = etree.Element("g", {"class": "badges"})
+    seen: set[str] = set()
+    for role in ("valve", "relief"):
+        for ref in topo.list_by_type(role, sheet_id=sheet.id):
+            k = ref.qualified_key
+            if k in seen or k not in v.nodes or k not in boxes:
+                continue
+            seen.add(k)
+            if not (state := badge(topo, v, ref)):
+                continue
+            tag = object_tag(ref.obj)
+            own = [lb for lb in labels.get(k, []) if tag and lb[0] == tag]
+            if own:
+                text, tx, ty, fs, anchor = own[0]
+                tw = _text_width(text, fs)
+                right = tx + tw if anchor == "start" else tx if anchor == "end" else tx + tw / 2
+                badges.append(_badge_el(state, right + 0.42 * u, ty, u))
+            elif k not in v.marks:
+                _, y0, x1, _ = boxes[k]
+                badges.append(_badge_el(state, x1 + 0.42 * u, y0 - 0.5 * u, u))
+    has_badges = len(badges) > 0
+    if has_badges:
+        root.append(badges)
+
+    overlay, shown = _overlay_el(topo, v, boxes, lines, vb)
+    if overlay is not None:
+        root.append(overlay)
+    return root, vb, boxes, shown, has_badges
 
 
 def _pick_sheet(topo: PlantTopology, v: View) -> Sheet:
@@ -679,35 +1000,147 @@ def _pick_sheet(topo: PlantTopology, v: View) -> Sheet:
     return topo.plant.sheet(max(score, key=score.__getitem__) if score else topo.plant.sheets[0].id)
 
 
+def _pick_sheets(topo: PlantTopology, v: View, sheet_id: str | None = None) -> list[Sheet]:
+    """One requested sheet, else every sheet with a diagram that the view touches (in sheet order)."""
+    if sheet_id or v.sheet:
+        return [topo.plant.sheet(sheet_id or v.sheet)]
+    primary = _pick_sheet(topo, v)
+    if not _sheet_diagram(primary):
+        raise ValueError(f"Sheet {primary.id} has no DEXPI Diagram geometry to draw: use the schematic view.")
+    touched = {r.sheet_id for r in v.nodes.values()}
+    sheets = [s for s in topo.plant.sheets if _sheet_diagram(s) and (not touched or s.id in touched)]
+    return sheets or [primary]
+
+
 def drawing_svg(topo: PlantTopology, v: View, sheet_id: str | None = None) -> str:
-    """The sheet's DEXPI diagram rendered by pyDEXPI, with the view's items marked on top. pyDEXPI draws each
-    object as `<g id="DEXPI id">` in the diagram's own (Y-down) coordinates, so boxes from the model line up;
-    each one in the view gets a `data-key` so the HTML inspector works on drawings too."""
-    sheet = topo.plant.sheet(sheet_id) if sheet_id else _pick_sheet(topo, v)
-    diagram = sheet.model.diagram
-    diagram = diagram[0] if isinstance(diagram, list) and diagram else diagram
-    if not diagram:
-        raise ValueError(f"Sheet {sheet.id} has no DEXPI Diagram geometry to draw: use the schematic view.")
-    svg = DrawDiagram(diagram, pretty=True).draw_svg(return_element=False)
-    svg = re.sub(r"^<\?xml[^>]*\?>\s*", "", svg).replace("<svg ", '<svg class="pidview drawing" ', 1)
-    vb = tuple(float(n) for n in re.search(r'viewBox="([^"]+)"', svg)[1].split())
-    boxes, lines = _geometry(diagram, sheet.id)
+    """The sheet(s)' DEXPI diagrams rendered by pyDEXPI with layer classes, state badges and workflow marks.
+    When no sheet is specified on a multi-sheet plant, every drawn sheet the view touches is stacked."""
+    v.regions = []
+    v.boxes = {}
+    sheets = _pick_sheets(topo, v, sheet_id)
+    multi = len(sheets) > 1
 
-    def key_attr(m: re.Match) -> str:
-        key = f"{sheet.id}:{m[1]}"
-        return m[0] + (f' data-key="{_esc(key)}"' if key in v.nodes else "")
+    rendered = [_render_sheet(topo, v, s, prefix_ids=multi) for s in sheets]
+    shown = set().union(*(s for _, _, _, s, _ in rendered))
+    has_badges = any(hb for _, _, _, _, hb in rendered)
+    used = [m for m in MARKS if m in shown]
 
-    svg = re.sub(r'<g id="([^"]+)" class="representation-group"', key_attr, svg)
-    v.notes.append(f"Sheet {sheet.id} as drawn (its DEXPI diagram, rendered by pyDEXPI).")
-    elsewhere = [r for k, r in v.nodes.items() if k in v.marks and r.sheet_id != sheet.id]
+    style_el = etree.Element("style")
+    style_el.text = STYLE
+
+    if not multi:
+        sheet = sheets[0]
+        root, (vx, vy, vw, vh), boxes, _, _ = rendered[0]
+        u = max(vw, vh) / 220
+        legend_el, legend_h = _drawing_legend(used, has_badges, vw, vx, vy + vh + u, u)
+        footer_h = (legend_h + u if legend_el is not None else 0.0) + 3.2 * u
+        total_h = vh + footer_h
+        root.set("class", "pidview drawing")
+        root.set("viewBox", f"{vx:.2f} {vy:.2f} {vw:.2f} {total_h:.2f}")
+        root.set("width", f"{vw:.0f}")
+        root.set("height", f"{total_h:.0f}")
+        page_bg = etree.Element(
+            "rect",
+            {
+                "class": "page",
+                "x": f"{vx:.2f}",
+                "y": f"{vy:.2f}",
+                "width": f"{vw:.2f}",
+                "height": f"{total_h:.2f}",
+            },
+        )
+        root.insert(0, page_bg)
+        root.insert(0, style_el)
+        if legend_el is not None:
+            root.append(legend_el)
+        title_el = etree.Element(
+            "text",
+            {
+                "class": "title",
+                "x": f"{vx + 2 * u:.2f}",
+                "y": f"{vy + total_h - 1.2 * u:.2f}",
+                "font-size": f"{2.4 * u:.2f}",
+            },
+        )
+        title_el.text = v.title
+        root.append(title_el)
+        v.regions = [{"id": sheet.id, "label": sheet.drawing_number or sheet.id, "box": [vx, vy, vw, vh]}]
+        v.boxes = {k: list(b) for k, b in boxes.items() if k in v.nodes}
+        out_root = root
+    else:
+        first_w, first_h = rendered[0][1][2], rendered[0][1][3]
+        u = max(first_w, first_h) / 220
+        gap = 6 * u
+        y, width = 0.0, 0.0
+        sheet_els: list[etree._Element] = []
+        for sheet, (sroot, (vx, vy, vw, vh), boxes, _, _) in zip(sheets, rendered, strict=True):
+            sroot.attrib.pop("xmlns", None)
+            sroot.set("x", "0")
+            sroot.set("y", f"{y:.2f}")
+            sroot.set("width", f"{vw:.2f}")
+            sroot.set("height", f"{vh:.2f}")
+            sroot.set("class", "sheet")
+            sroot.set("data-sheet", sheet.id)
+            sheet_els.append(sroot)
+            v.regions.append(
+                {"id": sheet.id, "label": sheet.drawing_number or sheet.id, "box": [0.0, y, vw, vh]}
+            )
+            for k, b in boxes.items():
+                if k in v.nodes:
+                    v.boxes[k] = [b[0] - vx, b[1] - vy + y, b[2] - vx, b[3] - vy + y]
+            y += vh + gap
+            width = max(width, vw)
+        height = y - gap
+        legend_el, legend_h = _drawing_legend(used, has_badges, width, 0.0, height + u, u)
+        footer_h = (legend_h + u if legend_el is not None else 0.0) + 3.2 * u
+        total_h = height + footer_h
+        out_root = etree.Element(
+            "svg",
+            {
+                "xmlns": "http://www.w3.org/2000/svg",
+                "class": "pidview drawing",
+                "viewBox": f"0 0 {width:.2f} {total_h:.2f}",
+                "width": f"{width:.0f}",
+                "height": f"{total_h:.0f}",
+            },
+        )
+        out_root.append(style_el)
+        etree.SubElement(
+            out_root,
+            "rect",
+            {"class": "page", "x": "0", "y": "0", "width": f"{width:.2f}", "height": f"{total_h:.2f}"},
+        )
+        for sroot in sheet_els:
+            out_root.append(sroot)
+        if legend_el is not None:
+            out_root.append(legend_el)
+        title_el = etree.SubElement(
+            out_root,
+            "text",
+            {
+                "class": "title",
+                "x": f"{2 * u:.2f}",
+                "y": f"{total_h - 1.2 * u:.2f}",
+                "font-size": f"{2.4 * u:.2f}",
+            },
+        )
+        title_el.text = v.title
+
+    shown_ids = {s.id for s in sheets}
+    if multi:
+        v.notes.append(
+            f"Sheets {', '.join(s.id for s in sheets)} as drawn (their DEXPI diagrams, rendered by pyDEXPI)."
+        )
+    else:
+        v.notes.append(f"Sheet {sheets[0].id} as drawn (its DEXPI diagram, rendered by pyDEXPI).")
+    elsewhere = [r for k, r in v.nodes.items() if k in v.marks and r.sheet_id not in shown_ids]
     if elsewhere:
         v.notes.append("Marked on other sheets: " + ", ".join(f"{_tag(r)} ({r.sheet_id})" for r in elsewhere))
     if missing := [
-        r for k, r in v.nodes.items() if k in v.marks and r.sheet_id == sheet.id and k not in boxes
+        r for k, r in v.nodes.items() if k in v.marks and r.sheet_id in shown_ids and k not in v.boxes
     ]:
         v.notes.append(f"Marked but not drawn on this sheet: {_tags(missing)}")
-    overlay = f"<style>{STYLE}</style>" + _overlay(topo, v, boxes, lines, vb)
-    return svg.replace("</svg>", overlay + "</svg>")
+    return etree.tostring(out_root, encoding="unicode")
 
 
 # --- Mermaid, HTML, and writing ---------------------------------------------------------------------------
@@ -744,10 +1177,23 @@ def mermaid(topo: PlantTopology, v: View) -> str:
 
 
 def html_page(topo: PlantTopology, v: View, svg: str) -> str:
-    """The SVG in a self-contained page (`view.html`): pan and zoom, layers, and an inspector per item."""
+    """The SVG in a self-contained page (`view.html`): pan and zoom, layers, sheet buttons and inspector."""
     info = {k: item_info(topo, v, r) for k, r in v.nodes.items()}
+    partners: dict[str, str] = {}
+    for link in topo.plant.off_page_links:
+        a, b = link.source.qualified_key, link.target.qualified_key
+        if a in v.nodes and b in v.nodes and a in v.boxes and b in v.boxes:
+            partners[a], partners[b] = b, a
+    payload = {
+        "title": v.title,
+        "notes": v.notes,
+        "items": info,
+        "sheets": v.regions,
+        "boxes": v.boxes,
+        "partners": partners,
+    }
     # no "<" in the script element, so nothing in the data can end it or open a comment there
-    data = json.dumps({"title": v.title, "notes": v.notes, "items": info}).replace("<", "\\u003c")
+    data = json.dumps(payload).replace("<", "\\u003c")
     page = Path(__file__).with_name("view.html").read_text(encoding="utf-8")
     fill = {"TITLE": _esc(v.title), "DATA": data, "SVG": svg}
     return re.sub(r"\{\{(TITLE|DATA|SVG)\}\}", lambda m: fill[m[1]], page)  # one pass: none refilled
@@ -761,7 +1207,7 @@ def render(topo: PlantTopology, v: View, fmt: str, mode: str = "auto") -> str:
         if mode == "drawing":
             raise ValueError("Mermaid output is schematic only: use .svg or .html for --mode drawing.")
         return mermaid(topo, v)
-    if mode == "drawing" or (mode == "auto" and _pick_sheet(topo, v).model.diagram):
+    if mode == "drawing" or (mode == "auto" and _sheet_diagram(_pick_sheet(topo, v))):
         svg = drawing_svg(topo, v)  # raises for --mode drawing on a sheet with no Diagram geometry
     else:
         svg = schematic_svg(topo, v)

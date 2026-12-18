@@ -119,3 +119,61 @@ def test_window_chain_and_chambers(vessel, tmp_path):
     out = format_window(vessel, [str(eq), str(inst)])
     assert "OUT OF ORDER: trip 5 >= relief 5" in _line(out, "V-2")
     assert "Out of order: V-2." in out
+
+
+def test_window_and_relief_with_multilanguage_chamber_description(tmp_path):
+    from pidskill.relief import format_relief
+
+    def mls(text: str) -> pc.MultiLanguageString:
+        return pc.MultiLanguageString(
+            singleLanguageStrings=[pc.SingleLanguageString(language="en", value=text)]
+        )
+
+    ch_proc = pc.Chamber(
+        id="CH_PROC",
+        subTagName="Process",
+        chamberDescription=mls("Main process chamber"),
+        upperLimitDesignPressure=_bar(10),
+    )
+    ch_jkt = pc.Chamber(
+        id="CH_JKT",
+        subTagName="Thermal",
+        chamberDescription=mls("Cooling jacket"),
+        upperLimitDesignPressure=_bar(3),
+    )
+    n1 = pc.ProcessNozzle(id="N1", subTagName="N1", chamber=ch_proc, nodes=[pc.PipingNode(id="PN1")])
+    n2 = pc.ProcessNozzle(id="N2", subTagName="N2", chamber=ch_jkt, nodes=[pc.PipingNode(id="PN2")])
+    v3 = pc.PressureVessel(id="V3", tagName="V-3", chambers=[ch_proc, ch_jkt], nozzles=[n1, n2])
+    systems = []
+    for i, (nz, tag, set_p) in enumerate(((n1, "PSV-31", 8), (n2, "PSV-32", 2))):
+        psv = pc.SpringLoadedGlobeSafetyValve(
+            id=f"PSV3{i}",
+            nodes=[pc.PipingNode(id=f"PSV3{i}a"), pc.PipingNode(id=f"PSV3{i}b")],
+            positionNumber=tag,
+            setPressureHigh=_bar(set_p),
+        )
+        conns = [
+            pc.Pipe(
+                id=f"P3{i}a",
+                sourceItem=nz,
+                sourceNode=nz.nodes[0],
+                targetItem=psv,
+                targetNode=psv.nodes[0],
+            ),
+            pc.Pipe(id=f"P3{i}b", sourceItem=psv, sourceNode=psv.nodes[1]),
+        ]
+        seg = pc.PipingNetworkSegment(id=f"SG3{i}", items=[psv], connections=conns)
+        systems.append(pc.PipingNetworkSystem(id=f"L3{i}", lineNumber=f"L-3{i}", segments=[seg]))
+    pm = pc.PlantModel(id="PM_MLS", taggedPlantItems=[v3], pipingNetworkSystems=systems)
+    em = pc.EngineeringModel(id="EM_MLS", conceptualModel=pm)
+    (tmp_path / "S1.xml").write_text(DexpiXmlSerializer().export_to_string(em), encoding="utf-8")
+    topo = PlantTopology(load_plant(tmp_path / "S1.xml"))
+
+    rel_out = format_relief(topo, [])
+    assert "PSV-31" in rel_out and "V-3 on chamber Process" in rel_out
+    assert "PSV-32" in rel_out and "V-3 on chamber Thermal" in rel_out
+
+    win_out = format_window(topo, [])
+    assert "relief 8 (PSV-31) <= design 10" in _line(win_out, "V-3")
+    assert "other chamber (context): PSV-32 on Thermal=2" in win_out
+    assert "Out of order: none." in win_out

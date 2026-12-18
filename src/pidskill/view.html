@@ -13,10 +13,11 @@ body{display:grid;grid-template-rows:auto 1fr;grid-template-columns:1fr 340px}
 header{grid-column:1/3;display:flex;gap:16px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
 header h1{font-size:15px;margin:0;margin-right:auto}
 header label{color:var(--muted);font-size:13px;display:flex;gap:4px;align-items:center}
-header button{font:inherit;font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer}
+header button,aside button{font:inherit;font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer}
+header .group{display:flex;gap:6px}
 #stage{overflow:hidden;position:relative;cursor:grab;touch-action:none}
 #stage.dragging{cursor:grabbing}
-#stage svg{width:100%;height:100%;display:block}
+#stage > svg{width:100%;height:100%;display:block}
 aside{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:12px 16px}
 aside h2{font-size:15px;margin:4px 0 8px}
 aside .hint,aside .notes{color:var(--muted);font-size:13px}
@@ -24,10 +25,13 @@ aside .notes p{margin:4px 0}
 aside table{border-collapse:collapse;width:100%;font-size:13px}
 aside td{border-top:1px solid var(--line);padding:4px 6px;vertical-align:top;word-break:break-word}
 aside td:first-child{color:var(--muted);white-space:nowrap;width:1%}
-.pidview .node.selected .halo,.pidview .node.selected .s{stroke:var(--accent)!important;stroke-width:3!important}
+aside button{margin:4px 0 10px}
+.pidview.schematic .node.selected .halo,.pidview.schematic .node.selected .s{stroke:var(--accent)!important;stroke-width:3!important}
+.pidview.drawing [data-key].selected :is(path,line,polyline,polygon,rect,circle,ellipse){stroke:var(--accent)!important;stroke-width:.7!important}
+.pidview.drawing [data-key].selected text{fill:var(--accent)!important}
 .hide-legend .legend,.hide-instruments .k-instrument,.hide-instruments .signal,.hide-lines .lnum,.hide-badges .badge{display:none}
 @media (max-width:760px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr 40%}header{grid-column:1}aside{border-left:0;border-top:1px solid var(--line)}}
-@media print{header,aside{display:none}body{display:block}#stage{height:auto}#stage svg{height:auto}}
+@media print{header,aside{display:none}body{display:block}#stage{height:auto}#stage > svg{height:auto}}
 </style>
 </head>
 <body>
@@ -37,7 +41,7 @@ aside td:first-child{color:var(--muted);white-space:nowrap;width:1%}
   <label><input type="checkbox" data-hide="instruments" checked> instruments</label>
   <label><input type="checkbox" data-hide="lines" checked> line numbers</label>
   <label><input type="checkbox" data-hide="badges" checked> states</label>
-  <button id="fit" type="button">Fit</button>
+  <span class="group" id="views"><button id="fit" type="button">Fit</button></span>
   <button type="button" onclick="window.print()">Print</button>
 </header>
 <main id="stage">{{SVG}}</main>
@@ -47,15 +51,38 @@ aside td:first-child{color:var(--muted);white-space:nowrap;width:1%}
 (() => {
   const data = JSON.parse(document.getElementById("view-data").textContent);
   const stage = document.getElementById("stage");
-  const svg = stage.querySelector("svg");
+  const svg = stage.querySelector(":scope > svg");
   const panel = document.getElementById("panel");
   const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-  document.getElementById("notes").innerHTML = data.notes.map(n => `<p>${esc(n)}</p>`).join("");
+  const notes = () => data.notes.map(n => `<p>${esc(n)}</p>`).join("");
+  document.getElementById("notes").innerHTML = notes();
+  // size each state pill to its rendered text width before any layer is hidden
+  svg.querySelectorAll(".badge, .pill").forEach(p => {
+    const t = p.querySelector("text"), r = p.querySelector("rect");
+    if (!t || !r) return;
+    const w = t.getBBox().width;
+    if (w) {
+      const pad = parseFloat(t.getAttribute("x") || "0") * 2 || 1.6;
+      r.setAttribute("width", (w + pad).toFixed(2));
+    }
+  });
   svg.removeAttribute("width"); svg.removeAttribute("height");
   const home = svg.viewBox.baseVal; const start = [home.x, home.y, home.width, home.height];
   let vb = start.slice();
   const apply = () => svg.setAttribute("viewBox", vb.join(" "));
-  document.getElementById("fit").onclick = () => { vb = start.slice(); apply(); };
+  const fitTo = (box, pad = 0) => { vb = [box[0] - pad, box[1] - pad, box[2] + 2 * pad, box[3] + 2 * pad]; apply(); };
+  const fitBtn = document.getElementById("fit");
+  fitBtn.onclick = () => fitTo(start);
+  if (Array.isArray(data.sheets) && data.sheets.length > 1) {
+    fitBtn.textContent = "All";
+    const views = document.getElementById("views");
+    data.sheets.forEach(s => {
+      const b = document.createElement("button");
+      b.type = "button"; b.dataset.sheet = s.id; b.textContent = s.label;
+      b.onclick = () => fitTo(s.box, Math.max(s.box[2], s.box[3]) * 0.006);
+      views.appendChild(b);
+    });
+  }
   const toModel = (cx, cy) => {
     const r = svg.getBoundingClientRect();
     const s = Math.max(vb[2] / r.width, vb[3] / r.height);
@@ -81,16 +108,40 @@ aside td:first-child{color:var(--muted);white-space:nowrap;width:1%}
     const hit = document.elementsFromPoint(e.clientX, e.clientY).map(el => el.closest("[data-key]")).find(el => el);
     if (hit) show(hit.getAttribute("data-key"));
   });
+  function focus(key) {
+    const b = data.boxes && data.boxes[key]; if (!b) return;
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+    const w = Math.max((b[2] - b[0]) * 8, start[2] * 0.4), h = w * 0.65;
+    vb = [cx - w / 2, cy - h / 2, w, h]; apply(); show(key);
+  }
   function show(key) {
     const item = data.items[key]; if (!item) return;
     svg.querySelectorAll(".selected").forEach(el => el.classList.remove("selected"));
     svg.querySelectorAll(`[data-key="${CSS.escape(key)}"]`).forEach(el => el.classList.add("selected"));
-    panel.innerHTML = `<h2>${esc(item.title)}</h2><p class="hint">${esc(item.key)}</p><table>` +
+    const partner = data.partners && data.partners[key];
+    const jump = partner && data.items[partner]
+      ? `<button type="button" id="jump">Go to continuation: ${esc(data.items[partner].title)} (${esc(partner.split(":")[0])})</button>` : "";
+    panel.innerHTML = `<h2>${esc(item.title)}</h2><p class="hint">${esc(item.key)}</p>${jump}<table>` +
       item.rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("") + "</table>" +
-      `<div class="notes"><h2>This view</h2>${data.notes.map(n => `<p>${esc(n)}</p>`).join("")}</div>`;
+      `<div class="notes"><h2>This view</h2>${notes()}</div>`;
+    if (jump) document.getElementById("jump").onclick = () => focus(partner);
   }
-  document.querySelectorAll("[data-hide]").forEach(box => box.addEventListener("change", () =>
-    svg.classList.toggle("hide-" + box.dataset.hide, !box.checked)));
+  const layerSelectors = {
+    legend: ".legend",
+    instruments: ".k-instrument, .signal",
+    lines: ".lnum",
+    badges: ".badge",
+  };
+  document.querySelectorAll("[data-hide]").forEach(box => {
+    const sel = layerSelectors[box.dataset.hide];
+    if (sel && !svg.querySelector(sel)) {
+      box.closest("label").hidden = true;
+      return;
+    }
+    const sync = () => svg.classList.toggle("hide-" + box.dataset.hide, !box.checked);
+    box.addEventListener("change", sync);
+    sync();
+  });
 })();
 </script>
 </body>
